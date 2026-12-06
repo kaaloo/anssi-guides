@@ -1,0 +1,34 @@
+anssi-guides
+Copyright 2026 Luis Arias and contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+---
+
+Attribution for indexed ANSSI publications (GitHub Release artifacts only)
+
+This repository does NOT commit ANSSI PDFs or derived SQLite indexes to git.
+Published index artifacts distributed via GitHub Releases (`index-latest`)
+contain extracted text and metadata derived from official publications of the
+Agence nationale de la sécurité des systèmes d'information (ANSSI), fetched
+from the canonical MesServicesCyber API
+(https://messervices.cyber.gouv.fr/api/guides).
+
+Unless otherwise stated inside an individual publication:
+- Publications from 2017 onward are reusable under Licence Ouverte / Open
+  Licence v2.0 (Etalab): https://www.etalab.gouv.fr/licence-ouverte-open-licence/
+- Certain pre-2017 publications remain governed by Licence Ouverte v1.0.
+
+Source attribution: ANSSI (https://cyber.gouv.fr / https://messervices.cyber.gouv.fr).
+The index is provided for search and citation convenience; always consult the
+official ANSSI publication PDF for authoritative wording and version status.

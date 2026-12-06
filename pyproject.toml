@@ -1,0 +1,96 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "anssi-guides"
+version = "0.0.0"
+description = "SQLite FTS5 full-text index, stdlib CLI, and portable AI Agent Skill for ANSSI cybersecurity guides."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+authors = [
+  { name = "Luis Arias", email = "kaaloo@gmail.com" },
+]
+keywords = ["anssi", "cybersecurity", "sqlite", "fts5", "agent-skills", "cli"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "Intended Audience :: System Administrators",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Security",
+]
+dependencies = []
+
+[project.optional-dependencies]
+sync = [
+  "httpx>=0.28.0",
+  "pypdf>=7.0.0",
+  "pypdfium2>=5.0.0",
+]
+
+[project.scripts]
+anssi-guides = "anssi_guides.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/kaaloo/anssi-guides"
+Repository = "https://github.com/kaaloo/anssi-guides"
+Issues = "https://github.com/kaaloo/anssi-guides/issues"
+
+[dependency-groups]
+dev = [
+  "pre-commit>=4.0.0",
+  "pytest>=9.0.0",
+  "ruff>=0.17.0",
+  "ty>=0.0.100",
+]
+
+[tool.uv]
+required-version = ">=0.12.0"
+exclude-newer = "1 week"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/anssi_guides"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/anssi-guides/scripts/anssi_guides.py" = "anssi_guides/_query_cli.py"
+"skills/anssi-guides/scripts/included-english-guide-ids.json" = "anssi_guides/data/included-english-guide-ids.json"
+"skills/anssi-guides/scripts/tracked-guide-ids.json" = "anssi_guides/data/tracked-guide-ids.json"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "src/",
+  "skills/",
+  "tests/",
+  "LICENSE",
+  "NOTICE",
+  "README.md",
+  "README.fr.md",
+  "CONTRIBUTING.md",
+  "SECURITY.md",
+  "pyproject.toml",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "S", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603"]
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

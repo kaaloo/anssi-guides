@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "initial-version": "0.1.0",
+  "versioning": "default",
+  "bump-minor-pre-major": true,
+  "always-update": true,
+  "packages": {
+    ".": {
+      "release-type": "python",
+      "package-name": "anssi-guides",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "skills/anssi-guides/scripts/anssi_guides.py"
+        }
+      ]
+    }
+  }
+}
