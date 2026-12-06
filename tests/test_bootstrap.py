@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -23,8 +24,12 @@ def test_version_consistency() -> None:
     assert match is not None
     expected = match.group(1)
     manifest = json.loads((REPO_ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
+    uv_lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    root_packages = [pkg for pkg in uv_lock["package"] if pkg["name"] == "anssi-guides"]
     query_cli = load_query_cli()
 
+    assert len(root_packages) == 1
+    assert root_packages[0]["version"] == expected
     assert anssi_guides.__version__ == expected
     assert query_cli.__version__ == expected
     assert manifest["."] == expected
