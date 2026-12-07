@@ -8,16 +8,29 @@
 
 A self-contained, cross-harness toolkit for searching, inspecting, and citing official French cybersecurity guides published by ANSSI from the command line and AI coding agents (Gemini CLI, Antigravity, Claude Code, Codex, OpenCode):
 
-1. **Incremental SQLite FTS5 full-text index** *(in progress)* — built from the canonical [MesServicesCyber API](https://messervices.cyber.gouv.fr/api/guides) (French guides plus explicit English-without-French-equivalent exceptions) and published via a rolling GitHub Release tag (`index-latest`).
+1. **Incremental SQLite FTS5 full-text index** — built from the canonical [MesServicesCyber API](https://messervices.cyber.gouv.fr/api/guides) (French guides plus explicit English-without-French-equivalent exceptions) with section/recommendation-aware sub-page chunking and published via a rolling GitHub Release tag (`index-latest`).
 2. **Stdlib-only query CLI** — single-file Python standard-library CLI (`skills/anssi-guides/scripts/anssi_guides.py`, also packaged as `anssi-guides`) that runs directly with plain `python3` and zero third-party runtime dependencies.
-3. **Portable Agent Skill** *(in progress)* — self-contained skill under `skills/anssi-guides/` with progressive-disclosure playbooks for catalogue Q&A, architecture/infrastructure review, code/configuration review, and governance/risk analysis.
+3. **Portable Agent Skill** — self-contained French skill under `skills/anssi-guides/` (`SKILL.md` + progressive-disclosure playbooks in `references/`) for catalogue Q&A, architecture/infrastructure review, configuration hardening, and governance/risk analysis.
+
+## Quick Usage (CLI & Agent Skill)
+
+```bash
+# Run directly with stdlib Python 3.11+ (no virtualenv required)
+python3 skills/anssi-guides/scripts/anssi_guides.py search "TLS 1.3"
+python3 skills/anssi-guides/scripts/anssi_guides.py list --need SECURISER --limit 15
+python3 skills/anssi-guides/scripts/anssi_guides.py show recommandations-securite-systeme-IA-generative-rag
+python3 skills/anssi-guides/scripts/anssi_guides.py read recommandations-securite-systeme-IA-generative-rag --rec R1
+python3 skills/anssi-guides/scripts/anssi_guides.py status
+```
+
+To install the portable Agent Skill into your AI coding harness, copy `skills/anssi-guides/` into your harness's skills directory (for example `~/.claude/skills/anssi-guides`, `~/.config/opencode/skills/anssi-guides`, or your workspace `.agents/skills/anssi-guides`).
 
 ## Repository Structure
 
-- `.github/` — Dependabot configuration and GitHub Actions workflows (`quality`, `gitleaks`, `osv-scanner`, `release-please`, `dependabot-auto-merge`).
+- `.github/` — Dependabot configuration and GitHub Actions workflows (`quality`, `gitleaks`, `osv-scanner`, `release-please`, `dependabot-auto-merge`, `sync-index`).
 - `private/` — Gitignored local directory (created on demand) for sensitive local outputs such as audit evidence or local scratch credentials; never committed.
-- `skills/` — Portable Agent Skill bundle (`skills/anssi-guides/`), including the canonical stdlib-only CLI (`scripts/anssi_guides.py`) and canonical guide ID lists (`included-english-guide-ids.json`, `tracked-guide-ids.json`).
-- `src/` — Python package (`anssi_guides`) bundling the CLI entrypoint and (in follow-up PRs) the incremental sync and SQLite FTS5 index builder.
+- `skills/` — Portable Agent Skill bundle (`skills/anssi-guides/`), including `SKILL.md`, progressive-disclosure `references/` playbooks, the canonical stdlib-only CLI (`scripts/anssi_guides.py`), and canonical guide ID lists (`included-english-guide-ids.json`, `tracked-guide-ids.json`).
+- `src/` — Python package (`anssi_guides`) bundling the CLI entrypoint and the incremental sync and SQLite FTS5 index builder (`python -m anssi_guides.sync`).
 - `tests/` — Offline deterministic pytest test suite.
 
 ## Prerequisites
@@ -49,6 +62,7 @@ uv run pre-commit run gitleaks
 - **Quality (`.github/workflows/quality.yml`):** Locked `uv sync`, Ruff lint and format checks, Astral `ty` typecheck, pytest, isolated stdlib verification (`python3 -I`), and wheel build smoke test on PRs and pushes to `main`.
 - **Gitleaks (`.github/workflows/gitleaks.yml`):** Full-history secret scan using the open-source Gitleaks CLI verified by SHA-256.
 - **OSV-Scanner (`.github/workflows/osv-scanner.yml`):** Weekly/default-branch vulnerability inventory reported to GitHub Code Scanning plus a blocking PR differential scan (`fail-on-vuln: true`).
+- **Index Sync (`.github/workflows/sync-index.yml`):** Weekly and manual incremental sync publishing `anssi-index.sqlite.gz`, `manifest.json`, and `SHA256SUMS` to rolling tag `index-latest` (`--latest=false`) and maintaining a single rolling `tracked-guide-update` issue when a ★ guide changes.
 - **Dependency cooldown:** Enforced in both `uv` (`exclude-newer = "1 week"` in `pyproject.toml`, recorded as `exclude-newer-span = "P1W"` in `uv.lock`) and `.github/dependabot.yml` (`default-days: 7`, weekly grouped minor/patch updates). `.github/workflows/dependabot-auto-merge.yml` enables auto-merge (via the scoped GitHub App token so post-merge `main` checks run) for verified Dependabot `minor`/`patch` PRs outside `github-actions`; workflow (`github-actions`), major, and manual PRs remain manual.
 - **Code releases (`.github/workflows/release-please.yml`):** Automated semantic releases via `release-please` (`0.1.0` baseline, `default` versioning with `bump-minor-pre-major: true`, `always-update: true`), signed via a scoped GitHub App token. Rolling SQLite index artifacts use the separate `index-latest` tag so code releases and data releases never collide.
 
