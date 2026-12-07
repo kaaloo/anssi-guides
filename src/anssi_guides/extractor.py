@@ -47,8 +47,8 @@ _SECTION_HEADING_RE = re.compile(
     r"|(Annexe\s+[A-Z0-9]+(?:\s*[:\-\u2013\u2014.]?\s*[^\n]{0,110})))$"
 )
 
-# Soft hyphenated line wrap (French prose: "docu-\nments" -> "documents")
-_HYPHEN_WRAP_RE = re.compile(r"([a-zà-öø-ÿ])-\n([a-zà-öø-ÿ])")
+# Hard/soft hyphen line wrap ("docu-\nments" or "docu\u00ad\nments" -> "documents")
+_HYPHEN_WRAP_RE = re.compile(r"([a-zà-öø-ÿ])[-\u00ad]\n([a-zà-öø-ÿ])")
 _SPACES_RE = re.compile(r"[ \t\f\v]+")
 
 
@@ -77,8 +77,8 @@ class ExtractedDocument:
 
 def normalize_page_text(raw_text: str) -> str:
     """Normalize line endings, unwrap hyphenated French words, and tidy whitespace."""
-    text = raw_text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00ad", "")
-    text = _HYPHEN_WRAP_RE.sub(r"\1\2", text)
+    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _HYPHEN_WRAP_RE.sub(r"\1\2", text).replace("\u00ad", "")
     lines = [_SPACES_RE.sub(" ", line).strip() for line in text.split("\n")]
     return "\n".join(lines).strip()
 

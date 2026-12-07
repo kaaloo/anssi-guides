@@ -16,9 +16,9 @@ from anssi_guides.extractor import (
 
 
 def test_normalize_and_metadata_extraction() -> None:
-    raw = "ANSSI-PA-119\r\nVersion 2.1\r\nSécuri-\nsation des systèmes."
+    raw = "ANSSI-PA-119\r\nVersion 2.1\r\nSécuri-\nsation et pro\u00ad\ntection des systèmes."
     norm = normalize_page_text(raw)
-    assert "Sécurisation des systèmes." in norm
+    assert "Sécurisation et protection des systèmes." in norm
     ref, version = extract_document_metadata([norm])
     assert ref == "ANSSI-PA-119"
     assert version == "v2.1"

@@ -99,8 +99,8 @@ jobs:
             --jq '.[0].number // ""')
           if [ -n "$EXISTING" ]; then
             ALREADY=$(gh issue view "$EXISTING" --json body,comments \
-              --jq --arg marker "$MARKER" \
-              '[.body, (.comments[].body)] | any(contains($marker))')
+              | jq -r --arg marker "$MARKER" \
+                '[.body, (.comments[].body)] | any(contains($marker))')
             if [ "$ALREADY" = "true" ]; then
               echo "Tracked changes ${FINGERPRINT} already recorded on issue #${EXISTING}; skipping duplicate."
             else

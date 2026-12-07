@@ -92,6 +92,7 @@ class TrackedGuideChange:
     previous_date: str
     new_date: str
     reasons: tuple[str, ...]
+    document_signatures: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +261,9 @@ def diff_tracked_guides(
 
     changes: list[TrackedGuideChange] = []
     for gid, cur in sorted(current.items()):
+        cur_doc_sigs = tuple(
+            (url, sig.get("sha256", "")) for url, sig in sorted(cur.document_signatures.items())
+        )
         prev = previous.get(gid)
         if prev is None:
             changes.append(
@@ -270,6 +274,7 @@ def diff_tracked_guides(
                     previous_date="",
                     new_date=cur.date_mise_a_jour[:10],
                     reasons=("nouvelle fiche suivie détectée",),
+                    document_signatures=cur_doc_sigs,
                 )
             )
             continue
@@ -311,6 +316,7 @@ def diff_tracked_guides(
                     previous_date=prev.date_mise_a_jour[:10],
                     new_date=cur.date_mise_a_jour[:10],
                     reasons=tuple(reasons),
+                    document_signatures=cur_doc_sigs,
                 )
             )
     return changes
@@ -671,13 +677,17 @@ def sync_index(
                             chunks=chunks,
                         )
 
-                if pdf_docs > 0:
-                    failure_ratio = failed_count / pdf_docs
-                    if indexed_count == 0 or failure_ratio > max_failure_ratio:
-                        raise SyncThresholdError(
-                            f"PDF failure threshold exceeded: {failed_count}/{pdf_docs} failed "
-                            f"({failure_ratio:.1%} > {max_failure_ratio:.1%})"
-                        )
+                if pdf_docs == 0 or indexed_count == 0:
+                    raise SyncThresholdError(
+                        f"Sync produced zero indexed PDFs ({indexed_count}/{pdf_docs}, "
+                        f"{failed_count} failed); refusing to publish empty index"
+                    )
+                failure_ratio = failed_count / pdf_docs
+                if failure_ratio > max_failure_ratio:
+                    raise SyncThresholdError(
+                        f"PDF failure threshold exceeded: {failed_count}/{pdf_docs} failed "
+                        f"({failure_ratio:.1%} > {max_failure_ratio:.1%})"
+                    )
 
                 current_tracked = _snapshot_tracked_guides(conn)
                 tracked_changes = tuple(diff_tracked_guides(previous_tracked, current_tracked))

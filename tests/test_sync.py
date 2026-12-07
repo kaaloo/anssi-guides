@@ -339,3 +339,67 @@ def test_sync_index_rejects_empty_pdf_extraction(
         assert "EmptyExtractionError" in failed_rows[0][2]
     finally:
         conn.close()
+
+
+def test_sync_index_rejects_empty_pdf_corpus(tmp_path: Path) -> None:
+    empty_docs_payload = [
+        {
+            "id": "recommandations-de-securite-relatives-tls",
+            "nom": "Recommandations de sécurité relatives à TLS",
+            "description": "<p>Empty docs</p>",
+            "langue": "FR",
+            "dateMiseAJour": "2026-05-01T00:00:00.000Z",
+            "thematique": "Cryptographie",
+            "collections": ["Recommandations"],
+            "besoins": ["SECURISER"],
+            "documents": [],
+        }
+    ]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=empty_docs_payload)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(SyncThresholdError, match="zero indexed PDFs"),
+    ):
+        sync_index(
+            tmp_path / "empty-corpus",
+            api_url="https://messervices.cyber.gouv.fr/api/guides",
+            client=client,
+            included_english_ids=[],
+            tracked_ids=["recommandations-de-securite-relatives-tls"],
+        )
+
+
+def test_tracked_fingerprint_distinguishes_same_date_pdf_revisions() -> None:
+    from anssi_guides.sync import (
+        TrackedGuideSnapshot,
+        diff_tracked_guides,
+        tracked_changes_fingerprint,
+    )
+
+    def snap(sha: str) -> dict[str, TrackedGuideSnapshot]:
+        return {
+            "g1": TrackedGuideSnapshot(
+                guide_id="g1",
+                nom="Guide TLS",
+                url="https://messervices.cyber.gouv.fr/guides/g1",
+                date_mise_a_jour="2026-05-01T00:00:00.000Z",
+                document_signatures={
+                    "https://messervices.cyber.gouv.fr/documents-guides/tls.pdf": {
+                        "status": "indexed",
+                        "sha256": sha,
+                        "anssi_ref": "ANSSI-PA-082",
+                        "doc_version": "v2.0",
+                    }
+                },
+            )
+        }
+
+    diff_ab = diff_tracked_guides(snap("aaa"), snap("bbb"))
+    diff_bc = diff_tracked_guides(snap("bbb"), snap("ccc"))
+    assert len(diff_ab) == 1
+    assert len(diff_bc) == 1
+    assert tracked_changes_fingerprint(diff_ab) != tracked_changes_fingerprint(diff_bc)
+    assert tracked_changes_fingerprint(diff_ab) == tracked_changes_fingerprint(diff_ab)
