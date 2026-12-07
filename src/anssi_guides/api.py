@@ -169,7 +169,7 @@ def parse_api_guides(
 
     Retains all French guides (``langue == "FR"``) plus explicitly declared
     English-without-French-equivalent exceptions, and checks that all tracked
-    ``securite-developpement`` guide IDs remain present.
+    checklist guide IDs remain present.
     """
     if not isinstance(payload, list):
         raise ApiValidationError("MesServicesCyber API payload must be a JSON array")
@@ -261,8 +261,7 @@ def parse_api_guides(
     missing_tracked = sorted(tracked_set - seen_ids)
     if missing_tracked:
         raise ApiValidationError(
-            "Tracked securite-developpement guide IDs missing from API: "
-            + ", ".join(missing_tracked)
+            "Tracked checklist guide IDs missing from API: " + ", ".join(missing_tracked)
         )
 
     selected.sort(key=lambda g: (g.date_mise_a_jour, g.nom), reverse=True)
