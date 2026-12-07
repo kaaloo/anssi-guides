@@ -35,7 +35,7 @@ jobs:
           vars.RELEASE_PLEASE_APP_ID != '' &&
           steps.metadata.outputs.package-ecosystem != 'github-actions' &&
           (steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
-           steps.metadata.outputs.update-type == 'version-update:semver-patch')
+          steps.metadata.outputs.update-type == 'version-update:semver-patch')
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
