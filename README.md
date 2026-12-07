@@ -14,7 +14,7 @@ A self-contained, cross-harness toolkit for searching, inspecting, and citing of
 
 ## Repository Structure
 
-- `.github/` — Dependabot configuration and GitHub Actions workflows (`quality`, `gitleaks`, `osv-scanner`, `release-please`).
+- `.github/` — Dependabot configuration and GitHub Actions workflows (`quality`, `gitleaks`, `osv-scanner`, `release-please`, `dependabot-auto-merge`).
 - `private/` — Gitignored local directory (created on demand) for sensitive local outputs such as audit evidence or local scratch credentials; never committed.
 - `skills/` — Portable Agent Skill bundle (`skills/anssi-guides/`), including the canonical stdlib-only CLI (`scripts/anssi_guides.py`) and canonical guide ID lists (`included-english-guide-ids.json`, `tracked-guide-ids.json`).
 - `src/` — Python package (`anssi_guides`) bundling the CLI entrypoint and (in follow-up PRs) the incremental sync and SQLite FTS5 index builder.
@@ -49,7 +49,7 @@ uv run pre-commit run gitleaks
 - **Quality (`.github/workflows/quality.yml`):** Locked `uv sync`, Ruff lint and format checks, Astral `ty` typecheck, pytest, isolated stdlib verification (`python3 -I`), and wheel build smoke test on PRs and pushes to `main`.
 - **Gitleaks (`.github/workflows/gitleaks.yml`):** Full-history secret scan using the open-source Gitleaks CLI verified by SHA-256.
 - **OSV-Scanner (`.github/workflows/osv-scanner.yml`):** Weekly/default-branch vulnerability inventory reported to GitHub Code Scanning plus a blocking PR differential scan (`fail-on-vuln: true`).
-- **Dependency cooldown:** Enforced in both `uv` (`exclude-newer = "1 week"` in `pyproject.toml`, recorded as `exclude-newer-span = "P1W"` in `uv.lock`) and `.github/dependabot.yml` (`default-days: 7`, weekly grouped minor/patch updates, auto-merge disabled).
+- **Dependency cooldown:** Enforced in both `uv` (`exclude-newer = "1 week"` in `pyproject.toml`, recorded as `exclude-newer-span = "P1W"` in `uv.lock`) and `.github/dependabot.yml` (`default-days: 7`, weekly grouped minor/patch updates). `.github/workflows/dependabot-auto-merge.yml` enables auto-merge only for verified Dependabot `minor`/`patch` PRs once all required checks pass; major updates and manual PRs remain manual.
 - **Code releases (`.github/workflows/release-please.yml`):** Automated semantic releases via `release-please` (`0.1.0` baseline, `default` versioning with `bump-minor-pre-major: true`, `always-update: true`), signed via a scoped GitHub App token. Rolling SQLite index artifacts use the separate `index-latest` tag so code releases and data releases never collide.
 
 ## Environment Variables & Secrets

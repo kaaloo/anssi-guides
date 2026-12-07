@@ -14,7 +14,7 @@ Boîte à outils autonome et multi-agents pour rechercher, consulter et citer le
 
 ## Structure du dépôt
 
-- `.github/` — Configuration Dependabot et workflows GitHub Actions (`quality`, `gitleaks`, `osv-scanner`, `release-please`).
+- `.github/` — Configuration Dependabot et workflows GitHub Actions (`quality`, `gitleaks`, `osv-scanner`, `release-please`, `dependabot-auto-merge`).
 - `private/` — Répertoire local ignoré par Git (créé à la demande) pour les sorties locales sensibles (preuves d'audit, identifiants locaux) ; jamais versionné.
 - `skills/` — Skill d'agent portable (`skills/anssi-guides/`), incluant le script CLI standard-library canonique (`scripts/anssi_guides.py`) et les listes canoniques d'identifiants (`included-english-guide-ids.json`, `tracked-guide-ids.json`).
 - `src/` — Paquet Python (`anssi_guides`) exposant le point d'entrée CLI et (dans les PR suivantes) le pipeline de synchronisation incrémentale et de construction de l'index SQLite FTS5.
@@ -49,7 +49,7 @@ uv run pre-commit run gitleaks
 - **Quality (`.github/workflows/quality.yml`) :** `uv sync --locked --all-extras`, lint/format Ruff, vérification de types Astral `ty`, tests `pytest`, vérification d'isolation stdlib (`python3 -I`) et test du wheel généré.
 - **Gitleaks (`.github/workflows/gitleaks.yml`) :** Analyse complète de l'historique Git avec le CLI open source Gitleaks vérifié par SHA-256.
 - **OSV-Scanner (`.github/workflows/osv-scanner.yml`) :** Inventaire hebdomadaire / branche principale remonté dans GitHub Code Scanning et contrôle bloquant sur les PR (`fail-on-vuln: true`).
-- **Délai de maturité des dépendances (7 jours) :** Appliqué à la fois dans `uv` (`exclude-newer = "1 week"` dans `pyproject.toml`, enregistré comme `exclude-newer-span = "P1W"` dans `uv.lock`) et dans `.github/dependabot.yml` (`default-days: 7`, mises à jour mineures/correctifs regroupées, fusion automatique désactivée).
+- **Délai de maturité des dépendances (7 jours) :** Appliqué à la fois dans `uv` (`exclude-newer = "1 week"` dans `pyproject.toml`, enregistré comme `exclude-newer-span = "P1W"` dans `uv.lock`) et dans `.github/dependabot.yml` (`default-days: 7`, mises à jour mineures/correctifs regroupées). `.github/workflows/dependabot-auto-merge.yml` active la fusion automatique uniquement pour les PR Dependabot vérifiées `minor`/`patch` une fois tous les contrôles requis passés ; les mises à jour majeures et les PR manuelles restent manuelles.
 - **Releases de code (`.github/workflows/release-please.yml`) :** Releases sémantiques automatisées via `release-please` (base `0.1.0`, stratégie `default` avec `bump-minor-pre-major: true`, `always-update: true`) signées via un jeton GitHub App dédié. L'index SQLite glissant utilise le tag séparé `index-latest` afin d'éviter toute collision avec les releases de code.
 
 ## Variables d'environnement et secrets
