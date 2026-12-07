@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0](https://github.com/kaaloo/anssi-guides/compare/anssi-guides-v0.1.0...anssi-guides-v0.2.0) (2026-12-07)
+
+
+### Features
+
+* **skill:** unify ANSSI & DINUM security checklist, audit workflow, and expanded topics ([6da76ff](https://github.com/kaaloo/anssi-guides/commit/6da76ff988c275a0a2f0aaa987772ce69314f634))
+* **skill:** unify ANSSI & DINUM security checklist, audit workflow, and expanded topics ([88a51dc](https://github.com/kaaloo/anssi-guides/commit/88a51dc5a9bb40b2142d9078bb37d48d66850c4a))
+
+
+### Bug Fixes
+
+* **extractor:** extract doc_version from revision tables and ignore Licence Ouverte ([3d37601](https://github.com/kaaloo/anssi-guides/commit/3d37601d45c4d4eada2865916968eab29a8cfba6))
+* **extractor:** extract doc_version from revision tables and ignore Licence Ouverte ([dcc4ca3](https://github.com/kaaloo/anssi-guides/commit/dcc4ca3b8a2c45319dd92c94d772e13ca250cb3e))
+
 ## 0.1.0 (2026-12-07)
 
 
