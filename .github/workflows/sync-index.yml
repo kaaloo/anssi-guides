@@ -53,7 +53,7 @@ jobs:
               --pattern "anssi-index.sqlite.gz" \
               --pattern "SHA256SUMS" \
               --dir build/prev --clobber; then
-              if (cd build/prev && grep ' anssi-index\.sqlite\.gz$' SHA256SUMS | sha256sum -c -); then
+              if (cd build/prev && grep '  anssi-index\.sqlite\.gz$' SHA256SUMS | sha256sum -c -); then
                 echo "path=build/prev/anssi-index.sqlite.gz" >> "$GITHUB_OUTPUT"
               else
                 echo "::warning::Previous index checksum verification failed; rebuilding from scratch"
@@ -77,54 +77,16 @@ jobs:
           uv run python -m anssi_guides.sync "${args[@]}"
           (cd build/index && sha256sum -c SHA256SUMS)
 
-      - name: Publish rolling index release (index-latest)
-        run: |
-          set -euo pipefail
-          NOTES=$(uv run python -c '
-          import json
-          m = json.load(open("build/index/manifest.json", encoding="utf-8"))
-          c = m["counts"]
-          print(
-              f"Rolling ANSSI guides SQLite FTS5 index (schema v{m[\"schema_version\"]}).\n\n"
-              f"- **Built at:** `{m[\"built_at\"]}`\n"
-              f"- **Guides:** {c[\"guides\"]}\n"
-              f"- **Documents:** {c[\"documents\"]} "
-              f"({c[\"indexed_pdfs\"]} indexed PDFs, {c[\"reused_pdfs\"]} reused incrementally, "
-              f"{c[\"skipped_non_pdf\"]} non-PDF templates, {c[\"failed_pdfs\"]} failed)\n"
-              f"- **Chunks:** {c[\"chunks\"]}\n\n"
-              "Source: ANSSI / MesServicesCyber (`https://messervices.cyber.gouv.fr/api/guides`), "
-              "Licence Ouverte / Open Licence v2.0 (Etalab)."
-          )
-          ')
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" \
-              build/index/anssi-index.sqlite.gz \
-              build/index/manifest.json \
-              build/index/SHA256SUMS \
-              --clobber
-            gh release edit "$RELEASE_TAG" \
-              --title "ANSSI Guides Index (rolling)" \
-              --notes "$NOTES" \
-              --latest=false
-          else
-            gh release create "$RELEASE_TAG" \
-              build/index/anssi-index.sqlite.gz \
-              build/index/manifest.json \
-              build/index/SHA256SUMS \
-              --target "$GITHUB_SHA" \
-              --title "ANSSI Guides Index (rolling)" \
-              --notes "$NOTES" \
-              --latest=false
-          fi
-
       - name: Notify rolling issue on tracked ★ guide changes
         run: |
           set -euo pipefail
-          COUNT=$(uv run python -c 'import json; print(json.load(open("build/index/tracked-changes.json"))["count"])')
+          COUNT=$(jq -r '.count' build/index/tracked-changes.json)
           if [ "$COUNT" -eq 0 ]; then
             echo "No tracked ★ guide changes detected."
             exit 0
           fi
+          FINGERPRINT=$(jq -r '.fingerprint' build/index/tracked-changes.json)
+          MARKER="tracked-changes-fingerprint:${FINGERPRINT}"
           gh label create tracked-guide-update \
             --description "Mise à jour détectée sur un guide ANSSI suivi par securite-developpement (★)" \
             --color "FBCA04" \
@@ -136,10 +98,41 @@ jobs:
             --json number \
             --jq '.[0].number // ""')
           if [ -n "$EXISTING" ]; then
-            gh issue comment "$EXISTING" --body-file build/index/tracked-changes.md
+            ALREADY=$(gh issue view "$EXISTING" --json body,comments \
+              --jq --arg marker "$MARKER" \
+              '[.body, (.comments[].body)] | any(contains($marker))')
+            if [ "$ALREADY" = "true" ]; then
+              echo "Tracked changes ${FINGERPRINT} already recorded on issue #${EXISTING}; skipping duplicate."
+            else
+              gh issue comment "$EXISTING" --body-file build/index/tracked-changes.md
+            fi
           else
             gh issue create \
               --title "chore(guides): mises à jour détectées sur les guides ANSSI suivis (★)" \
               --label tracked-guide-update \
               --body-file build/index/tracked-changes.md
+          fi
+
+      - name: Publish rolling index release (index-latest)
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              build/index/anssi-index.sqlite.gz \
+              build/index/manifest.json \
+              build/index/SHA256SUMS \
+              --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "ANSSI Guides Index (rolling)" \
+              --notes-file build/index/release-notes.md \
+              --latest=false
+          else
+            gh release create "$RELEASE_TAG" \
+              build/index/anssi-index.sqlite.gz \
+              build/index/manifest.json \
+              build/index/SHA256SUMS \
+              --target "$GITHUB_SHA" \
+              --title "ANSSI Guides Index (rolling)" \
+              --notes-file build/index/release-notes.md \
+              --latest=false
           fi

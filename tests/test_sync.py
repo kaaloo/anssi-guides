@@ -143,6 +143,10 @@ def test_sync_index_builds_fts5_skips_non_pdf_and_verifies_checksums(
     manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
     assert manifest["counts"]["skipped_non_pdf"] == 1
     assert manifest["counts"]["indexed_pdfs"] == 2
+    notes = result.release_notes_path.read_text(encoding="utf-8")
+    assert "Rolling ANSSI guides SQLite FTS5 index" in notes
+    assert "2 indexed PDFs" in notes
+    assert "1 non-PDF templates" in notes
 
     # Verify SQLite FTS5 accent-insensitive search & skipped_non_pdf row
     conn = sqlite3.connect(str(result.db_path))
@@ -292,3 +296,46 @@ def test_sync_index_enforces_failure_threshold(
             tracked_ids=["recommandations-de-securite-relatives-tls"],
             max_failure_ratio=0.15,
         )
+
+
+def test_sync_index_rejects_empty_pdf_extraction(
+    tmp_path: Path,
+    make_pdf: Callable[[list[list[str]]], bytes],
+) -> None:
+    good_pdf = make_pdf([["ANSSI-PA-082", "R1", "Exiger TLS 1.3."]])
+    blank_pdf = make_pdf([[""]])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/api/guides"):
+            return httpx.Response(200, json=_api_fixture())
+        if url.endswith("tls-guide.pdf"):
+            return httpx.Response(200, content=good_pdf)
+        if url.endswith("agility.pdf"):
+            return httpx.Response(200, content=blank_pdf)
+        raise AssertionError(url)
+
+    out_dir = tmp_path / "empty-pdf"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = sync_index(
+            out_dir,
+            api_url="https://messervices.cyber.gouv.fr/api/guides",
+            client=client,
+            included_english_ids=["ANSSI-views-on-crypto-agility"],
+            tracked_ids=["recommandations-de-securite-relatives-tls"],
+            max_failure_ratio=0.60,
+        )
+
+    assert result.indexed_count == 1
+    assert result.failed_count == 1
+
+    conn = sqlite3.connect(str(result.db_path))
+    try:
+        failed_rows = conn.execute(
+            "SELECT filename, status, error FROM documents WHERE status = 'failed'"
+        ).fetchall()
+        assert len(failed_rows) == 1
+        assert failed_rows[0][0] == "agility.pdf"
+        assert "EmptyExtractionError" in failed_rows[0][2]
+    finally:
+        conn.close()

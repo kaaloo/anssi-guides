@@ -36,6 +36,7 @@ INDEX_SQLITE_FILENAME = "anssi-index.sqlite"
 INDEX_GZIP_FILENAME = "anssi-index.sqlite.gz"
 MANIFEST_FILENAME = "manifest.json"
 CHECKSUMS_FILENAME = "SHA256SUMS"
+RELEASE_NOTES_FILENAME = "release-notes.md"
 TRACKED_CHANGES_JSON_FILENAME = "tracked-changes.json"
 TRACKED_CHANGES_MD_FILENAME = "tracked-changes.md"
 
@@ -45,6 +46,10 @@ DEFAULT_MAX_FAILURE_RATIO = 0.15
 
 class SyncThresholdError(RuntimeError):
     """Raised when too many PDF downloads/extractions fail to publish safely."""
+
+
+class EmptyExtractionError(ValueError):
+    """Raised when PDF extraction yields zero searchable text chunks."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +102,7 @@ class SyncResult:
     gzip_path: Path
     manifest_path: Path
     checksums_path: Path
+    release_notes_path: Path
     tracked_changes_json_path: Path
     tracked_changes_md_path: Path
     guide_count: int
@@ -188,6 +194,9 @@ def _load_previous_cache(
 
             for row in conn.execute("SELECT * FROM documents WHERE status = 'indexed'"):
                 doc_id = str(row["doc_id"])
+                doc_chunks = tuple(chunks_by_doc.get(doc_id, ()))
+                if not doc_chunks:
+                    continue
                 cached = CachedDocument(
                     doc_id=doc_id,
                     url=str(row["url"]),
@@ -201,7 +210,7 @@ def _load_previous_cache(
                     byte_size=int(row["byte_size"]),
                     extractor=str(row["extractor"]),
                     fetched_at=str(row["fetched_at"]),
-                    chunks=tuple(chunks_by_doc.get(doc_id, ())),
+                    chunks=doc_chunks,
                 )
                 cached_docs[cached.url] = cached
 
@@ -307,13 +316,26 @@ def diff_tracked_guides(
     return changes
 
 
+def tracked_changes_fingerprint(changes: Sequence[TrackedGuideChange]) -> str:
+    """Return a stable SHA-256 fingerprint for a set of tracked ★ guide changes."""
+    canonical = json.dumps(
+        [asdict(c) for c in changes],
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
 def render_tracked_changes_markdown(
     changes: Sequence[TrackedGuideChange],
     *,
     built_at: str,
 ) -> str:
     """Format ★ tracked guide changes for the single rolling GitHub Issue."""
+    fingerprint = tracked_changes_fingerprint(changes)
     lines = [
+        f"<!-- tracked-changes-fingerprint:{fingerprint} -->",
         "## Mises à jour détectées sur les guides ANSSI suivis (★ `securite-developpement`)",
         "",
         f"Dernière détection automatique : `{built_at}`.",
@@ -334,6 +356,22 @@ def render_tracked_changes_markdown(
         )
     lines.append("")
     return "\n".join(lines)
+
+
+def render_release_notes(manifest: dict[str, Any]) -> str:
+    """Render Markdown release notes for the rolling index-latest GitHub Release."""
+    counts = manifest["counts"]
+    return (
+        f"Rolling ANSSI guides SQLite FTS5 index (schema v{manifest['schema_version']}).\n\n"
+        f"- **Built at:** `{manifest['built_at']}`\n"
+        f"- **Guides:** {counts['guides']}\n"
+        f"- **Documents:** {counts['documents']} "
+        f"({counts['indexed_pdfs']} indexed PDFs, {counts['reused_pdfs']} reused incrementally, "
+        f"{counts['skipped_non_pdf']} non-PDF templates, {counts['failed_pdfs']} failed)\n"
+        f"- **Chunks:** {counts['chunks']}\n\n"
+        "Source: ANSSI / MesServicesCyber (`https://messervices.cyber.gouv.fr/api/guides`), "
+        "Licence Ouverte / Open Licence v2.0 (Etalab).\n"
+    )
 
 
 def _insert_guide(conn: sqlite3.Connection, guide: GuideRecord) -> None:
@@ -496,6 +534,10 @@ def _process_pdf_document(
         )
 
     extracted = extract_pdf_bytes(pdf_bytes)
+    if not extracted.chunks or not any(chunk.content.strip() for chunk in extracted.chunks):
+        raise EmptyExtractionError(
+            f"PDF extraction yielded zero searchable chunks ({extracted.page_count} page(s))"
+        )
     return (
         {
             "status": "indexed",
@@ -707,12 +749,20 @@ def sync_index(
                 encoding="utf-8",
             )
 
+            release_notes_path = output_dir / RELEASE_NOTES_FILENAME
+            release_notes_path.write_text(
+                render_release_notes(manifest),
+                encoding="utf-8",
+            )
+
+            fingerprint = tracked_changes_fingerprint(tracked_changes) if tracked_changes else ""
             tracked_changes_json_path = output_dir / TRACKED_CHANGES_JSON_FILENAME
             tracked_changes_json_path.write_text(
                 json.dumps(
                     {
                         "built_at": built_at,
                         "count": len(tracked_changes),
+                        "fingerprint": fingerprint,
                         "changes": [asdict(c) for c in tracked_changes],
                     },
                     indent=2,
@@ -736,6 +786,7 @@ def sync_index(
                 gzip_path=final_gz,
                 manifest_path=manifest_path,
                 checksums_path=checksums_path,
+                release_notes_path=release_notes_path,
                 tracked_changes_json_path=tracked_changes_json_path,
                 tracked_changes_md_path=tracked_changes_md_path,
                 guide_count=len(guides),
