@@ -493,3 +493,118 @@ def test_concurrent_refresh_uses_unique_temp_manifest(
     assert all(r["status"] == "updated" for r in results)
     assert (cache_dir / "anssi-index.sqlite").is_file()
     assert (cache_dir / "manifest.json").is_file()
+
+
+def test_unicode_ligatures_accented_filters_and_escaped_db_uri(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from anssi_guides.schema import init_database, rebuild_and_optimize
+
+    # Filename contains '#' which breaks unescaped SQLite file: URIs
+    db_path = tmp_path / "index#1.sqlite"
+    conn = init_database(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO guides VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "guide-oeuvre",
+                "Mise en œuvre des échanges TLS",
+                "Guide sur la mise en œuvre.",
+                "",
+                "FR",
+                "2026-05-01T00:00:00.000Z",
+                "Échanges sécurisés",
+                '["Recommandations"]',
+                '["SECURISER"]',
+                0,
+                "https://messervices.cyber.gouv.fr/guides/guide-oeuvre",
+                "",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "guide-oeuvre::doc",
+                "guide-oeuvre",
+                "Guide PDF",
+                "https://messervices.cyber.gouv.fr/documents-guides/oeuvre.pdf",
+                "oeuvre.pdf",
+                ".pdf",
+                "indexed",
+                "ANSSI-PA-123",
+                "v1.0",
+                1,
+                "hash1",
+                "",
+                "",
+                123,
+                "pypdfium2",
+                "",
+                "",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO chunks (doc_id, guide_id, chunk_index, page_start, page_end, "
+            "section_heading, rec_id, content) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                "guide-oeuvre::doc",
+                "guide-oeuvre",
+                0,
+                1,
+                1,
+                "Échanges TLS",
+                "R1",
+                "Mise en œuvre de la protection des échanges.",
+            ),
+        )
+        rebuild_and_optimize(conn)
+    finally:
+        conn.close()
+
+    cli_mod: Any = load_query_cli()
+
+    # 1. French ligature "œuvre" preserved in FTS5 tokenization + accented uppercase theme filter
+    rc = cli_mod.main(
+        ["search", "mise en œuvre", "--theme", "Échanges", "--db", str(db_path), "--json"]
+    )
+    assert rc == 0
+    search_out = json.loads(capsys.readouterr().out)
+    assert [g["id"] for g in search_out["guides"]] == ["guide-oeuvre"]
+    assert [p["guide_id"] for p in search_out["passages"]] == ["guide-oeuvre"]
+
+    # 2. read --section "Échanges" matches uppercase accented heading
+    rc = cli_mod.main(
+        ["read", "guide-oeuvre", "--section", "Échanges", "--db", str(db_path), "--json"]
+    )
+    assert rc == 0
+    read_out = json.loads(capsys.readouterr().out)
+    assert read_out["count"] == 1
+    assert read_out["chunks"][0]["section_heading"] == "Échanges TLS"
+
+    # 3. status works on DB filename containing '#'
+    rc = cli_mod.main(["status", "--db", str(db_path), "--json"])
+    assert rc == 0
+    status_out = json.loads(capsys.readouterr().out)
+    assert status_out["db_exists"] is True
+
+
+def test_rec_filter_rejected_on_live_and_fallback_search(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cli_mod: Any = load_query_cli()
+
+    # Explicit --live with --rec
+    rc = cli_mod.main(["search", "TLS", "--rec", "R12", "--live", "--json"])
+    assert rc == 1
+    assert "Cannot use --rec with --live" in capsys.readouterr().err
+
+    # Automatic live fallback when index refresh fails
+    monkeypatch.setattr(cli_mod, "_resolve_index_db", lambda **_kw: None)
+    rc = cli_mod.main(
+        ["search", "TLS", "--rec", "R12", "--cache-dir", str(tmp_path / "none"), "--json"]
+    )
+    assert rc == 1
+    assert "--rec cannot be evaluated via live API fallback" in capsys.readouterr().err

@@ -65,7 +65,7 @@ NEED_REVERSE_MAP: dict[str, str] = {label.lower(): code for code, label in NEED_
 
 _WHITESPACE_RE = re.compile(r"[ \t\f\v]+")
 _NEWLINES_RE = re.compile(r"\n{3,}")
-_FTS_TOKEN_RE = re.compile(r"[0-9A-Za-zÀ-ÖØ-öø-ÿ_]+")
+_FTS_TOKEN_RE = re.compile(r"\w+", flags=re.UNICODE)
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -233,9 +233,14 @@ def _is_cache_stale(manifest_path: Path, ttl_hours: int = DEFAULT_CACHE_TTL_HOUR
     return age_seconds > ttl_hours * 3600
 
 
+def _sqlite_ro_uri(db_path: Path) -> str:
+    """Return a percent-escaped read-only SQLite file URI safe for # and ? in paths."""
+    return f"{db_path.resolve().as_uri()}?mode=ro"
+
+
 def _verify_sqlite_file(db_path: Path) -> dict[str, str]:
     """Verify SQLite readability and return meta table entries."""
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(_sqlite_ro_uri(db_path), uri=True)
     try:
         rows = conn.execute("SELECT key, value FROM meta").fetchall()
         meta = {str(k): str(v) for k, v in rows}
@@ -416,8 +421,13 @@ def _normalize_need_filter(need: str | None) -> str | None:
     return NEED_REVERSE_MAP.get(key, need.strip().upper())
 
 
+def _fold_accents(value: str) -> str:
+    decomposed = unicodedata.normalize("NFD", value.casefold())
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
 def _open_readonly_db(db_path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(_sqlite_ro_uri(db_path), uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -447,14 +457,14 @@ def _matches_guide_filters(
     if exclude_tracked and is_tracked:
         return False
     if collection_filter:
-        needle = collection_filter.lower()
-        if not any(needle in item.lower() for item in collections):
+        needle = _fold_accents(collection_filter)
+        if not any(needle in _fold_accents(item) for item in collections):
             return False
     if need_filter:
         norm_need = _normalize_need_filter(need_filter)
         if norm_need and norm_need not in besoins:
             return False
-    return not (theme_filter and theme_filter.lower() not in thematique.lower())
+    return not (theme_filter and _fold_accents(theme_filter) not in _fold_accents(thematique))
 
 
 def _fetch_live_guides(api_url: str | None = None) -> list[dict[str, Any]]:
@@ -578,9 +588,6 @@ def _query_search_index(
             chunk_sql += " AND g.is_tracked = 1"
         if exclude_tracked:
             chunk_sql += " AND g.is_tracked = 0"
-        if theme:
-            chunk_sql += " AND LOWER(g.thematique) LIKE ?"
-            params.append(f"%{theme.lower()}%")
         chunk_sql += " ORDER BY score"
 
         passages: list[dict[str, Any]] = []
@@ -654,9 +661,6 @@ def _query_search_index(
                 guide_sql += " AND g.is_tracked = 1"
             if exclude_tracked:
                 guide_sql += " AND g.is_tracked = 0"
-            if theme:
-                guide_sql += " AND LOWER(g.thematique) LIKE ?"
-                g_params.append(f"%{theme.lower()}%")
             guide_sql += " ORDER BY score"
 
             g_cursor = conn.execute(guide_sql, g_params)
@@ -705,11 +709,6 @@ def _query_search_index(
         }
     finally:
         conn.close()
-
-
-def _fold_accents(value: str) -> str:
-    decomposed = unicodedata.normalize("NFD", value.lower())
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
 def _query_search_live(
@@ -790,6 +789,10 @@ def _cmd_search(args: argparse.Namespace) -> int:
         raise CliError("Please provide a search query.")
 
     if args.live:
+        if args.rec:
+            raise CliError(
+                "Cannot use --rec with --live (recommendation search requires the SQLite index)."
+            )
         result = _query_search_live(
             query=query,
             guide_id=args.guide,
@@ -820,6 +823,11 @@ def _cmd_search(args: argparse.Namespace) -> int:
                 limit=args.limit,
             )
         elif not args.offline:
+            if args.rec:
+                raise CliError(
+                    "SQLite index is unavailable and --rec cannot be evaluated via live API "
+                    "fallback. Run `anssi-guides refresh` or pass `--db <path>`."
+                )
             print(
                 "Note: index release unavailable; falling back to live MesServicesCyber API "
                 "(metadata only).",
@@ -1182,6 +1190,7 @@ def _cmd_read(args: argparse.Namespace) -> int:
                 c.rec_id,
                 c.content,
                 d.doc_id,
+                d.filename AS doc_filename,
                 d.libelle AS doc_libelle,
                 d.url AS doc_url,
                 d.anssi_ref,
@@ -1198,36 +1207,48 @@ def _cmd_read(args: argparse.Namespace) -> int:
             p_start, p_end = page_range
             sql += " AND c.page_end >= ? AND c.page_start <= ?"
             params.extend([p_start, p_end])
-        if args.section:
-            sql += " AND LOWER(c.section_heading) LIKE ?"
-            params.append(f"%{args.section.strip().lower()}%")
-        if args.doc:
-            needle = f"%{args.doc.strip().lower()}%"
-            sql += (
-                " AND (LOWER(d.doc_id) LIKE ? OR LOWER(d.filename) LIKE ? "
-                "OR LOWER(d.libelle) LIKE ?)"
-            )
-            params.extend([needle, needle, needle])
+        sql += " ORDER BY d.doc_id, c.chunk_index"
 
-        sql += " ORDER BY d.doc_id, c.chunk_index LIMIT ? OFFSET ?"
-        params.extend([args.limit, args.offset])
+        section_needle = _fold_accents(args.section.strip()) if args.section else None
+        doc_needle = _fold_accents(args.doc.strip()) if args.doc else None
 
-        chunks: list[dict[str, Any]] = [
-            {
-                "doc_id": str(r["doc_id"]),
-                "doc_libelle": str(r["doc_libelle"]),
-                "doc_url": str(r["doc_url"]),
-                "anssi_ref": str(r["anssi_ref"]),
-                "doc_version": str(r["doc_version"]),
-                "chunk_index": int(r["chunk_index"]),
-                "page_start": int(r["page_start"]),
-                "page_end": int(r["page_end"]),
-                "section_heading": str(r["section_heading"]),
-                "rec_id": str(r["rec_id"]),
-                "content": str(r["content"]),
-            }
-            for r in conn.execute(sql, params)
-        ]
+        chunks: list[dict[str, Any]] = []
+        matched = 0
+        cursor = conn.execute(sql, params)
+        try:
+            for r in cursor:
+                if section_needle and section_needle not in _fold_accents(
+                    str(r["section_heading"])
+                ):
+                    continue
+                if doc_needle and not any(
+                    doc_needle in _fold_accents(str(r[col]))
+                    for col in ("doc_id", "doc_filename", "doc_libelle")
+                ):
+                    continue
+                if matched < args.offset:
+                    matched += 1
+                    continue
+                chunks.append(
+                    {
+                        "doc_id": str(r["doc_id"]),
+                        "doc_libelle": str(r["doc_libelle"]),
+                        "doc_url": str(r["doc_url"]),
+                        "anssi_ref": str(r["anssi_ref"]),
+                        "doc_version": str(r["doc_version"]),
+                        "chunk_index": int(r["chunk_index"]),
+                        "page_start": int(r["page_start"]),
+                        "page_end": int(r["page_end"]),
+                        "section_heading": str(r["section_heading"]),
+                        "rec_id": str(r["rec_id"]),
+                        "content": str(r["content"]),
+                    }
+                )
+                matched += 1
+                if len(chunks) >= args.limit:
+                    break
+        finally:
+            cursor.close()
 
         payload = {
             "guide": {
