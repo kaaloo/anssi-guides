@@ -259,3 +259,237 @@ def test_portable_skill_bundle_structure() -> None:
         assert (SKILL_DIR / rel).is_file()
         assert rel in text
     assert not (SKILL_DIR / "references" / "catalogue.md").exists()
+
+
+def test_offline_and_live_conflict_rejected_without_network(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cli_mod: Any = load_query_cli()
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> bytes:
+        raise AssertionError("Network must not be called when --offline is set")
+
+    monkeypatch.setattr(cli_mod, "_http_get_bytes", forbidden)
+    for argv in (
+        ["search", "TLS", "--live", "--offline"],
+        ["list", "--live", "--offline"],
+        ["show", "some-id", "--live", "--offline"],
+    ):
+        rc = cli_mod.main(argv)
+        assert rc == 1
+        assert "Cannot combine --live and --offline" in capsys.readouterr().err
+
+
+def test_status_honors_db_path_env_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    make_pdf: Callable[[list[list[str]]], bytes],
+) -> None:
+    sync_res = _build_fixture_index(tmp_path, make_pdf)
+    cli_mod: Any = load_query_cli()
+    empty_cache = tmp_path / "empty-cache"
+    monkeypatch.setenv("ANSSI_GUIDES_CACHE_DIR", str(empty_cache))
+    monkeypatch.setenv("ANSSI_GUIDES_DB_PATH", str(sync_res.db_path))
+
+    rc = cli_mod.main(["status", "--json"])
+    assert rc == 0
+    info = json.loads(capsys.readouterr().out)
+    assert info["db_path"] == str(sync_res.db_path)
+    assert info["db_exists"] is True
+    assert info["stale"] is False
+    assert info["meta"]["guide_count"] == "2"
+
+
+def test_http_read_timeout_converts_to_cli_error_for_stale_cache_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cli_mod: Any = load_query_cli()
+
+    class _StallingResp:
+        def __enter__(self) -> _StallingResp:
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            return None
+
+        def geturl(self) -> str:
+            return (
+                "https://github.com/kaaloo/anssi-guides/releases/download/index-latest/SHA256SUMS"
+            )
+
+        def read(self) -> bytes:
+            raise TimeoutError("timed out reading response body")
+
+    monkeypatch.setattr(cli_mod.urllib.request, "urlopen", lambda *_a, **_kw: _StallingResp())
+    with pytest.raises(cli_mod.CliError, match="Network read error"):
+        cli_mod._http_get_bytes(
+            "https://github.com/kaaloo/anssi-guides/releases/download/index-latest/SHA256SUMS"
+        )
+
+
+def test_search_applies_filters_before_limiting_past_many_excluded_hits(
+    tmp_path: Path,
+) -> None:
+    from anssi_guides.schema import init_database, rebuild_and_optimize
+
+    db_path = tmp_path / "many.sqlite"
+    conn = init_database(db_path)
+    try:
+        # Insert 60 tracked guides matching "TLS" and 1 untracked guide matching "TLS".
+        for i in range(60):
+            gid = f"tracked-{i:02d}"
+            doc_id = f"{gid}::doc"
+            conn.execute(
+                "INSERT INTO guides VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    gid,
+                    f"Guide TLS suivi {i}",
+                    "TLS TLS TLS",
+                    "",
+                    "FR",
+                    "2026-05-01T00:00:00.000Z",
+                    "Crypto",
+                    '["Recommandations"]',
+                    '["SECURISER"]',
+                    1,
+                    f"https://messervices.cyber.gouv.fr/guides/{gid}",
+                    "",
+                ),
+            )
+            conn.execute(
+                "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    doc_id,
+                    gid,
+                    "PDF",
+                    f"https://messervices.cyber.gouv.fr/documents-guides/{gid}.pdf",
+                    f"{gid}.pdf",
+                    ".pdf",
+                    "indexed",
+                    "ANSSI-PA-001",
+                    "v1.0",
+                    1,
+                    "abc",
+                    "",
+                    "",
+                    100,
+                    "pypdfium2",
+                    "",
+                    "",
+                ),
+            )
+            conn.execute(
+                "INSERT INTO chunks (doc_id, guide_id, chunk_index, page_start, page_end, "
+                "section_heading, rec_id, content) VALUES (?,?,?,?,?,?,?,?)",
+                (doc_id, gid, 0, 1, 1, "R1", "R1", "TLS TLS TLS chiffrement fort"),
+            )
+
+        conn.execute(
+            "INSERT INTO guides VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "untracked-target",
+                "Guide cible TLS",
+                "TLS",
+                "",
+                "FR",
+                "2026-05-01T00:00:00.000Z",
+                "Infra",
+                '["Recommandations"]',
+                '["SECURISER"]',
+                0,
+                "https://messervices.cyber.gouv.fr/guides/untracked-target",
+                "",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "untracked-target::doc",
+                "untracked-target",
+                "PDF",
+                "https://messervices.cyber.gouv.fr/documents-guides/target.pdf",
+                "target.pdf",
+                ".pdf",
+                "indexed",
+                "ANSSI-PA-999",
+                "v1.0",
+                1,
+                "def",
+                "",
+                "",
+                100,
+                "pypdfium2",
+                "",
+                "",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO chunks (doc_id, guide_id, chunk_index, page_start, page_end, "
+            "section_heading, rec_id, content) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                "untracked-target::doc",
+                "untracked-target",
+                0,
+                1,
+                1,
+                "R9",
+                "R9",
+                "TLS sur passerelle dediee",
+            ),
+        )
+        rebuild_and_optimize(conn)
+    finally:
+        conn.close()
+
+    cli_mod: Any = load_query_cli()
+    res = cli_mod._query_search_index(
+        db_path,
+        query="TLS",
+        guide_id=None,
+        rec_id=None,
+        collection=None,
+        need=None,
+        theme=None,
+        tracked_only=False,
+        exclude_tracked=True,
+        limit=5,
+    )
+    assert [g["id"] for g in res["guides"]] == ["untracked-target"]
+    assert [p["guide_id"] for p in res["passages"]] == ["untracked-target"]
+
+
+def test_concurrent_refresh_uses_unique_temp_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_pdf: Callable[[list[list[str]]], bytes],
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    sync_res = _build_fixture_index(tmp_path, make_pdf)
+    cli_mod: Any = load_query_cli()
+    assets = {
+        "SHA256SUMS": sync_res.checksums_path.read_bytes(),
+        "manifest.json": sync_res.manifest_path.read_bytes(),
+        "anssi-index.sqlite.gz": sync_res.gzip_path.read_bytes(),
+    }
+
+    def fake_get(url: str, **_kwargs: Any) -> bytes:
+        for name, data in assets.items():
+            if url.endswith(f"/{name}"):
+                return data
+        raise AssertionError(url)
+
+    monkeypatch.setattr(cli_mod, "_http_get_bytes", fake_get)
+    cache_dir = tmp_path / "concurrent-cache"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(cli_mod.refresh_index, cache_dir=cache_dir, force=True) for _ in range(4)
+        ]
+        results = [f.result() for f in futures]
+
+    assert all(r["status"] == "updated" for r in results)
+    assert (cache_dir / "anssi-index.sqlite").is_file()
+    assert (cache_dir / "manifest.json").is_file()

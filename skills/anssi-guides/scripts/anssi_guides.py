@@ -182,6 +182,8 @@ def _http_get_bytes(url: str, *, timeout: float = DEFAULT_HTTP_TIMEOUT_SECONDS) 
         raise CliError(f"HTTP {exc.code} fetching {safe_url}") from exc
     except urllib.error.URLError as exc:
         raise CliError(f"Network error fetching {safe_url}: {exc.reason}") from exc
+    except (TimeoutError, OSError) as exc:
+        raise CliError(f"Network read error fetching {safe_url}: {exc}") from exc
 
 
 def _release_asset_url(asset_name: str, *, repo: str | None = None, tag: str | None = None) -> str:
@@ -344,9 +346,15 @@ def refresh_index(
         tmp_db.unlink(missing_ok=True)
         raise
 
-    tmp_manifest = target_dir / f".{MANIFEST_FILENAME}.tmp"
-    tmp_manifest.write_bytes(manifest_bytes)
-    tmp_manifest.replace(manifest_path)
+    m_fd, m_tmp_name = tempfile.mkstemp(prefix=".manifest-", suffix=".json", dir=target_dir)
+    os.close(m_fd)
+    tmp_manifest = Path(m_tmp_name)
+    try:
+        tmp_manifest.write_bytes(manifest_bytes)
+        tmp_manifest.replace(manifest_path)
+    except Exception:
+        tmp_manifest.unlink(missing_ok=True)
+        raise
 
     return {
         "status": "updated",
@@ -566,48 +574,58 @@ def _query_search_index(
         if norm_rec:
             chunk_sql += " AND UPPER(c.rec_id) = ?"
             params.append(norm_rec)
-        chunk_sql += " ORDER BY score LIMIT ?"
-        params.append(max(limit * 5, 50))
+        if tracked_only:
+            chunk_sql += " AND g.is_tracked = 1"
+        if exclude_tracked:
+            chunk_sql += " AND g.is_tracked = 0"
+        if theme:
+            chunk_sql += " AND LOWER(g.thematique) LIKE ?"
+            params.append(f"%{theme.lower()}%")
+        chunk_sql += " ORDER BY score"
 
         passages: list[dict[str, Any]] = []
-        for row in conn.execute(chunk_sql, params):
-            cols = _parse_json_list(str(row["collections_json"]))
-            besoins = _parse_json_list(str(row["besoins_json"]))
-            tracked = bool(row["is_tracked"])
-            if not _matches_guide_filters(
-                collections=cols,
-                besoins=besoins,
-                thematique=str(row["thematique"]),
-                is_tracked=tracked,
-                collection_filter=collection,
-                need_filter=need,
-                theme_filter=theme,
-                tracked_only=tracked_only,
-                exclude_tracked=exclude_tracked,
-            ):
-                continue
-            passages.append(
-                {
-                    "guide_id": str(row["guide_id"]),
-                    "nom": str(row["nom"]),
-                    "is_tracked": tracked,
-                    "date_mise_a_jour": str(row["date_mise_a_jour"])[:10],
-                    "guide_url": str(row["guide_url"]),
-                    "doc_id": str(row["doc_id"]),
-                    "doc_libelle": str(row["doc_libelle"]),
-                    "doc_url": str(row["doc_url"]),
-                    "anssi_ref": str(row["anssi_ref"]),
-                    "doc_version": str(row["doc_version"]),
-                    "page_start": int(row["page_start"]),
-                    "page_end": int(row["page_end"]),
-                    "section_heading": str(row["section_heading"]),
-                    "rec_id": str(row["rec_id"]),
-                    "snippet": str(row["snippet"]),
-                    "score": float(row["score"]),
-                }
-            )
-            if len(passages) >= limit:
-                break
+        cursor = conn.execute(chunk_sql, params)
+        try:
+            for row in cursor:
+                cols = _parse_json_list(str(row["collections_json"]))
+                besoins = _parse_json_list(str(row["besoins_json"]))
+                tracked = bool(row["is_tracked"])
+                if not _matches_guide_filters(
+                    collections=cols,
+                    besoins=besoins,
+                    thematique=str(row["thematique"]),
+                    is_tracked=tracked,
+                    collection_filter=collection,
+                    need_filter=need,
+                    theme_filter=theme,
+                    tracked_only=tracked_only,
+                    exclude_tracked=exclude_tracked,
+                ):
+                    continue
+                passages.append(
+                    {
+                        "guide_id": str(row["guide_id"]),
+                        "nom": str(row["nom"]),
+                        "is_tracked": tracked,
+                        "date_mise_a_jour": str(row["date_mise_a_jour"])[:10],
+                        "guide_url": str(row["guide_url"]),
+                        "doc_id": str(row["doc_id"]),
+                        "doc_libelle": str(row["doc_libelle"]),
+                        "doc_url": str(row["doc_url"]),
+                        "anssi_ref": str(row["anssi_ref"]),
+                        "doc_version": str(row["doc_version"]),
+                        "page_start": int(row["page_start"]),
+                        "page_end": int(row["page_end"]),
+                        "section_heading": str(row["section_heading"]),
+                        "rec_id": str(row["rec_id"]),
+                        "snippet": str(row["snippet"]),
+                        "score": float(row["score"]),
+                    }
+                )
+                if len(passages) >= limit:
+                    break
+        finally:
+            cursor.close()
 
         # 2. Guide-level metadata FTS5 matches (skip if --rec filter is set)
         guide_matches: list[dict[str, Any]] = []
@@ -632,41 +650,51 @@ def _query_search_index(
             if guide_id:
                 guide_sql += " AND g.id = ?"
                 g_params.append(guide_id)
-            guide_sql += " ORDER BY score LIMIT ?"
-            g_params.append(max(limit * 4, 40))
+            if tracked_only:
+                guide_sql += " AND g.is_tracked = 1"
+            if exclude_tracked:
+                guide_sql += " AND g.is_tracked = 0"
+            if theme:
+                guide_sql += " AND LOWER(g.thematique) LIKE ?"
+                g_params.append(f"%{theme.lower()}%")
+            guide_sql += " ORDER BY score"
 
-            for row in conn.execute(guide_sql, g_params):
-                cols = _parse_json_list(str(row["collections_json"]))
-                besoins = _parse_json_list(str(row["besoins_json"]))
-                tracked = bool(row["is_tracked"])
-                if not _matches_guide_filters(
-                    collections=cols,
-                    besoins=besoins,
-                    thematique=str(row["thematique"]),
-                    is_tracked=tracked,
-                    collection_filter=collection,
-                    need_filter=need,
-                    theme_filter=theme,
-                    tracked_only=tracked_only,
-                    exclude_tracked=exclude_tracked,
-                ):
-                    continue
-                guide_matches.append(
-                    {
-                        "id": str(row["id"]),
-                        "nom": str(row["nom"]),
-                        "langue": str(row["langue"]),
-                        "date_mise_a_jour": str(row["date_mise_a_jour"])[:10],
-                        "thematique": str(row["thematique"]),
-                        "collections": cols,
-                        "besoins": besoins,
-                        "is_tracked": tracked,
-                        "url": str(row["url"]),
-                        "score": float(row["score"]),
-                    }
-                )
-                if len(guide_matches) >= limit:
-                    break
+            g_cursor = conn.execute(guide_sql, g_params)
+            try:
+                for row in g_cursor:
+                    cols = _parse_json_list(str(row["collections_json"]))
+                    besoins = _parse_json_list(str(row["besoins_json"]))
+                    tracked = bool(row["is_tracked"])
+                    if not _matches_guide_filters(
+                        collections=cols,
+                        besoins=besoins,
+                        thematique=str(row["thematique"]),
+                        is_tracked=tracked,
+                        collection_filter=collection,
+                        need_filter=need,
+                        theme_filter=theme,
+                        tracked_only=tracked_only,
+                        exclude_tracked=exclude_tracked,
+                    ):
+                        continue
+                    guide_matches.append(
+                        {
+                            "id": str(row["id"]),
+                            "nom": str(row["nom"]),
+                            "langue": str(row["langue"]),
+                            "date_mise_a_jour": str(row["date_mise_a_jour"])[:10],
+                            "thematique": str(row["thematique"]),
+                            "collections": cols,
+                            "besoins": besoins,
+                            "is_tracked": tracked,
+                            "url": str(row["url"]),
+                            "score": float(row["score"]),
+                        }
+                    )
+                    if len(guide_matches) >= limit:
+                        break
+            finally:
+                g_cursor.close()
 
         return {
             "source": "sqlite_fts5",
@@ -753,6 +781,10 @@ def _query_search_live(
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
+    if args.live and args.offline:
+        raise CliError("Cannot combine --live and --offline.")
+    if args.limit <= 0:
+        raise CliError("--limit must be >= 1")
     query = " ".join(args.query).strip()
     if not query:
         raise CliError("Please provide a search query.")
@@ -862,6 +894,10 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    if args.live and args.offline:
+        raise CliError("Cannot combine --live and --offline.")
+    if args.limit < 0:
+        raise CliError("--limit must be >= 0")
     guides: list[dict[str, Any]] = []
     source = "sqlite_fts5"
     built_at = ""
@@ -959,6 +995,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_show(args: argparse.Namespace) -> int:
+    if args.live and args.offline:
+        raise CliError("Cannot combine --live and --offline.")
     guide_id = args.guide_id.strip()
     guide_data: dict[str, Any] | None = None
     source = "sqlite_fts5"
@@ -1255,7 +1293,9 @@ def _cmd_refresh(args: argparse.Namespace) -> int:
 
 def _cmd_status(args: argparse.Namespace) -> int:
     cache_dir = args.cache_dir or resolve_cache_dir()
-    db_path = args.db or (cache_dir / INDEX_SQLITE_FILENAME)
+    env_db = os.environ.get(ENV_DB_PATH, "").strip()
+    override_db = args.db or (Path(env_db).expanduser() if env_db else None)
+    db_path = override_db if override_db is not None else (cache_dir / INDEX_SQLITE_FILENAME)
     manifest_path = cache_dir / MANIFEST_FILENAME
 
     exists = db_path.is_file()
@@ -1263,7 +1303,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     if exists:
         meta = _verify_sqlite_file(db_path)
 
-    stale = _is_cache_stale(manifest_path) if args.db is None else False
+    stale = _is_cache_stale(manifest_path) if override_db is None else False
     info = {
         "version": __version__,
         "index_repo": resolve_index_repo(),
@@ -1290,7 +1330,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
             f"docs={meta.get('document_count', '?')}, "
             f"chunks={meta.get('chunk_count', '?')}"
         )
-        if args.db is None:
+        if override_db is None:
             print(f"Freshness  : {'stale (>7d)' if stale else 'fresh'}")
     return 0
 
