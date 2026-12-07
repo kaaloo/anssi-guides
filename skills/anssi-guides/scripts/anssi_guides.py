@@ -408,7 +408,7 @@ def _resolve_index_db(
 
 def build_fts_query(raw_query: str) -> str:
     """Convert arbitrary user text into a safe SQLite FTS5 MATCH expression."""
-    tokens = _FTS_TOKEN_RE.findall(raw_query)
+    tokens = _FTS_TOKEN_RE.findall(unicodedata.normalize("NFC", raw_query))
     if not tokens:
         raise CliError("Search query must contain at least one alphanumeric token.")
     return " ".join(f'"{tok}"' for tok in tokens)
@@ -722,7 +722,7 @@ def _query_search_live(
     exclude_tracked: bool,
     limit: int,
 ) -> dict[str, Any]:
-    tokens = [_fold_accents(tok) for tok in _FTS_TOKEN_RE.findall(query)]
+    tokens = _FTS_TOKEN_RE.findall(_fold_accents(query))
     if not tokens:
         raise CliError("Search query must contain at least one alphanumeric token.")
     guides = _fetch_live_guides()

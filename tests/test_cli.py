@@ -241,6 +241,13 @@ def test_live_api_fallback_search_accent_insensitive(
     assert [g["id"] for g in out["guides"]] == ["recommandations-de-securite-relatives-tls"]
     assert out["guides"][0]["is_tracked"] is True
 
+    import unicodedata
+
+    rc_nfd = cli_mod.main(["search", unicodedata.normalize("NFD", "sécurité"), "--live", "--json"])
+    assert rc_nfd == 0
+    out_nfd = json.loads(capsys.readouterr().out)
+    assert [g["id"] for g in out_nfd["guides"]] == ["recommandations-de-securite-relatives-tls"]
+
 
 def test_portable_skill_bundle_structure() -> None:
     skill_md = SKILL_DIR / "SKILL.md"
@@ -564,10 +571,11 @@ def test_unicode_ligatures_accented_filters_and_escaped_db_uri(
 
     cli_mod: Any = load_query_cli()
 
-    # 1. French ligature "œuvre" preserved in FTS5 tokenization + accented uppercase theme filter
-    rc = cli_mod.main(
-        ["search", "mise en œuvre", "--theme", "Échanges", "--db", str(db_path), "--json"]
-    )
+    # 1. French ligature "œuvre" + NFD-decomposed accents preserved in FTS5 tokenization
+    import unicodedata
+
+    nfd_query = unicodedata.normalize("NFD", "mise en œuvre échanges")
+    rc = cli_mod.main(["search", nfd_query, "--theme", "Échanges", "--db", str(db_path), "--json"])
     assert rc == 0
     search_out = json.loads(capsys.readouterr().out)
     assert [g["id"] for g in search_out["guides"]] == ["guide-oeuvre"]
