@@ -644,12 +644,27 @@ def sync_index(
                         except Exception as exc:
                             failed_count += 1
                             LOGGER.warning("Failed to process PDF %s: %s", doc.url, exc)
+                            prev_tracked_sig = (
+                                previous_tracked[guide.id].document_signatures.get(doc.url, {})
+                                if guide.id in previous_tracked
+                                else {}
+                            )
+                            prev_cached = cached_docs.get(doc.url)
                             _insert_document_and_chunks(
                                 conn,
                                 doc_id=doc_id,
                                 guide_id=guide.id,
                                 doc=doc,
                                 status="failed",
+                                anssi_ref=prev_tracked_sig.get(
+                                    "anssi_ref", prev_cached.anssi_ref if prev_cached else ""
+                                ),
+                                doc_version=prev_tracked_sig.get(
+                                    "doc_version", prev_cached.doc_version if prev_cached else ""
+                                ),
+                                sha256=prev_tracked_sig.get(
+                                    "sha256", prev_cached.sha256 if prev_cached else ""
+                                ),
                                 error=f"{type(exc).__name__}: {exc}",
                                 fetched_at=built_at,
                             )

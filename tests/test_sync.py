@@ -403,3 +403,73 @@ def test_tracked_fingerprint_distinguishes_same_date_pdf_revisions() -> None:
     assert len(diff_bc) == 1
     assert tracked_changes_fingerprint(diff_ab) != tracked_changes_fingerprint(diff_bc)
     assert tracked_changes_fingerprint(diff_ab) == tracked_changes_fingerprint(diff_ab)
+
+
+def test_transient_failure_preserves_tracked_signature_until_recovery(
+    tmp_path: Path,
+    make_pdf: Callable[[list[list[str]]], bytes],
+) -> None:
+    tls_v1 = make_pdf([["R1", "Initial TLS content without ref."]])
+    tls_v2 = make_pdf([["R1", "Changed TLS content without ref."]])
+    agility_pdf = make_pdf([["ANSSI-PA-099", "Crypto agility."]])
+
+    # Run 1: both indexed cleanly
+    def h1(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url.endswith("/api/guides"):
+            return httpx.Response(200, json=_api_fixture(tracked_date="2026-05-01T00:00:00.000Z"))
+        if url.endswith("tls-guide.pdf"):
+            return httpx.Response(200, content=tls_v1)
+        return httpx.Response(200, content=agility_pdf)
+
+    with httpx.Client(transport=httpx.MockTransport(h1)) as client:
+        r1 = sync_index(
+            tmp_path / "r1",
+            api_url="https://messervices.cyber.gouv.fr/api/guides",
+            client=client,
+            included_english_ids=["ANSSI-views-on-crypto-agility"],
+            tracked_ids=["recommandations-de-securite-relatives-tls"],
+        )
+
+    # Run 2: tracked TLS PDF transiently fails (503), below max_failure_ratio
+    def h2(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url.endswith("/api/guides"):
+            return httpx.Response(200, json=_api_fixture(tracked_date="2026-05-01T00:00:00.000Z"))
+        if url.endswith("tls-guide.pdf"):
+            return httpx.Response(503)
+        return httpx.Response(200, content=agility_pdf)
+
+    with httpx.Client(transport=httpx.MockTransport(h2)) as client:
+        r2 = sync_index(
+            tmp_path / "r2",
+            api_url="https://messervices.cyber.gouv.fr/api/guides",
+            previous_db=r1.gzip_path,
+            client=client,
+            included_english_ids=["ANSSI-views-on-crypto-agility"],
+            tracked_ids=["recommandations-de-securite-relatives-tls"],
+            max_failure_ratio=0.60,
+        )
+    assert r2.failed_count == 1
+    assert r2.tracked_changes == ()
+
+    # Run 3: tracked TLS PDF recovers with new bytes & same API date -> change MUST be detected!
+    def h3(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url.endswith("/api/guides"):
+            return httpx.Response(200, json=_api_fixture(tracked_date="2026-05-01T00:00:00.000Z"))
+        if url.endswith("tls-guide.pdf"):
+            return httpx.Response(200, content=tls_v2)
+        return httpx.Response(200, content=agility_pdf)
+
+    with httpx.Client(transport=httpx.MockTransport(h3)) as client:
+        r3 = sync_index(
+            tmp_path / "r3",
+            api_url="https://messervices.cyber.gouv.fr/api/guides",
+            previous_db=r2.gzip_path,
+            client=client,
+            included_english_ids=["ANSSI-views-on-crypto-agility"],
+            tracked_ids=["recommandations-de-securite-relatives-tls"],
+        )
+    assert len(r3.tracked_changes) == 1
+    assert any("contenu PDF modifié" in reason for reason in r3.tracked_changes[0].reasons)
