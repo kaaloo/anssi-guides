@@ -62,8 +62,8 @@ Voir [`.env.example`](.env.example) pour les variables d'environnement (ne jamai
 | `ANSSI_GUIDES_RELEASE_TAG` | Env. d'exécution | Surcharge le tag de release glissant de l'index (défaut : `index-latest`) |
 | `ANSSI_GUIDES_CACHE_DIR` | Env. d'exécution | Surcharge le répertoire de cache local (défaut : `$XDG_CACHE_HOME/anssi-guides` ou `~/.cache/anssi-guides`) |
 | `ANSSI_GUIDES_API_URL` | Env. d'exécution | Surcharge l'URL de l'API MesServicesCyber |
-| `RELEASE_PLEASE_APP_CLIENT_ID` | Secret GitHub Actions | Client ID de la GitHub App utilisée par `release-please.yml` pour signer les PR de release |
-| `RELEASE_PLEASE_APP_PRIVATE_KEY` | Secret GitHub Actions | Clé privée de la GitHub App associée à `RELEASE_PLEASE_APP_CLIENT_ID` |
+| `RELEASE_PLEASE_APP_ID` | Variable GitHub Actions | Client ID (ou App ID) de la GitHub App utilisée par `release-please.yml` pour signer les PR de release |
+| `RELEASE_PLEASE_APP_PRIVATE_KEY` | Secret GitHub Actions | Clé privée de la GitHub App associée à `RELEASE_PLEASE_APP_ID` |
 
 ## Licence et attribution
 

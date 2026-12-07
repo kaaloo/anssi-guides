@@ -62,8 +62,8 @@ See [`.env.example`](.env.example) for runtime environment variables (never comm
 | `ANSSI_GUIDES_RELEASE_TAG` | Runtime env | Override the rolling index release tag (default: `index-latest`) |
 | `ANSSI_GUIDES_CACHE_DIR` | Runtime env | Override local index cache path (defaults to `$XDG_CACHE_HOME/anssi-guides` or `~/.cache/anssi-guides`) |
 | `ANSSI_GUIDES_API_URL` | Runtime env | Override the MesServicesCyber API URL |
-| `RELEASE_PLEASE_APP_CLIENT_ID` | GitHub Actions secret | GitHub App Client ID used by `release-please.yml` to create signed release PRs |
-| `RELEASE_PLEASE_APP_PRIVATE_KEY` | GitHub Actions secret | GitHub App private key paired with `RELEASE_PLEASE_APP_CLIENT_ID` |
+| `RELEASE_PLEASE_APP_ID` | GitHub Actions variable | GitHub App Client ID (or App ID) used by `release-please.yml` to create signed release PRs |
+| `RELEASE_PLEASE_APP_PRIVATE_KEY` | GitHub Actions secret | GitHub App private key paired with `RELEASE_PLEASE_APP_ID` |
 
 ## Licensing & Attribution
 
