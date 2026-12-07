@@ -19,6 +19,31 @@ _DOC_VERSION_RE = re.compile(
     r"\b(?:version|v\.?)\s*(\d+\.\d+(?:\.\d+)?)\b",
     flags=re.IGNORECASE,
 )
+_LICENCE_BOILERPLATE_RE = re.compile(
+    r"(?:licence\s+ouverte(?:\s*/\s*open\s+licence)?|open\s+licence)"
+    r"(?:\s+etalab)?\s*(?:version|v\.?)?\s*\d+\.\d+(?:\.\d+)?\b",
+    flags=re.IGNORECASE,
+)
+_REVISION_TABLE_HEADING_RE = re.compile(
+    r"(?:[ÉéEe]volutions?\s+du\s+document"
+    r"|Historique\s+des\s+(?:versions|modifications)"
+    r"|Document\s+(?:history|evolution|revisions?)"
+    r"|Revision\s+history)\b",
+    flags=re.IGNORECASE,
+)
+_REVISION_TABLE_STOP_RE = re.compile(
+    r"\n(?:Table des mati[èe]res|Sommaire|Table of [Cc]ontents|Contents"
+    r"|Pour toute (?:question|remarque))\b",
+    flags=re.IGNORECASE,
+)
+_REVISION_ROW_RE = re.compile(
+    r"^\s*v?(\d+\.\d+(?:\.\d+)?)\s+"
+    r"(?:\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}"
+    r"|\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}"
+    r"|(?:\d{1,2}(?:\s*er)?\s+)?[A-Za-zÀ-ÖØ-öø-ÿ]+\.?\s+\d{4}"
+    r"|[A-Za-zÀ-ÖØ-öø-ÿ]+\.?\s+\d{1,2},?\s+\d{4})\b",
+    flags=re.MULTILINE | re.IGNORECASE,
+)
 
 # Table-of-contents dot-leader lines (e.g. "1.2.3 Titre . . . . . 15")
 _TOC_LINE_RE = re.compile(r"(?:\.\s*){4,}\d+\s*$")
@@ -83,13 +108,42 @@ def normalize_page_text(raw_text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _extract_revision_table_version(text: str) -> str:
+    """Return the latest version listed in an ANSSI document revision table."""
+    match = _REVISION_TABLE_HEADING_RE.search(text)
+    if match is None:
+        return ""
+    tail = text[match.end() :]
+    stop = _REVISION_TABLE_STOP_RE.search(tail)
+    block = tail[: stop.start()] if stop is not None else tail[:1500]
+    versions = _REVISION_ROW_RE.findall(block)
+    if not versions:
+        return ""
+    _, latest = max(
+        enumerate(versions),
+        key=lambda item: (tuple(int(part) for part in item[1].split(".")), item[0]),
+    )
+    return f"v{latest}"
+
+
 def extract_document_metadata(pages: Sequence[str]) -> tuple[str, str]:
     """Extract ANSSI reference code and version string from the opening pages."""
     opening = "\n".join(pages[:3])
     ref_match = _ANSSI_REF_RE.search(opening)
     anssi_ref = ref_match.group(1).upper() if ref_match else ""
-    ver_match = _DOC_VERSION_RE.search(opening)
-    doc_version = f"v{ver_match.group(1)}" if ver_match else ""
+
+    doc_version = _extract_revision_table_version("\n".join(pages[:4]))
+    if not doc_version and pages:
+        cover_cleaned = _LICENCE_BOILERPLATE_RE.sub(" ", pages[0])
+        cover_match = _DOC_VERSION_RE.search(cover_cleaned)
+        if cover_match is not None:
+            doc_version = f"v{cover_match.group(1)}"
+    if not doc_version and opening:
+        opening_cleaned = _LICENCE_BOILERPLATE_RE.sub(" ", opening)
+        ver_match = _DOC_VERSION_RE.search(opening_cleaned)
+        if ver_match is not None:
+            doc_version = f"v{ver_match.group(1)}"
+
     return anssi_ref, doc_version
 
 

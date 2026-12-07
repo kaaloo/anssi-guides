@@ -24,6 +24,72 @@ def test_normalize_and_metadata_extraction() -> None:
     assert version == "v2.1"
 
 
+def test_metadata_prefers_revision_table_over_licence_and_product_versions() -> None:
+    pages = [
+        "ANSSI-BP-031\n02/04/2021\nRECOMMANDATIONS POUR UN PARE-FEU EN VERSION 3.7.17",
+        (
+            "Attention\n"
+            "Production originale de l'ANSSI placée sous le régime de la « Licence Ouverte\n"
+            "v2.0 » publiée par la mission Etalab.\n"
+            "Évolutions du document :\n"
+            "VERSION DATE NATURE DES MODIFICATIONS\n"
+            "1.0 27/04/2016 Version initiale\n"
+            "2.0 27/12/2017 Intégration SNS v2.7.2\n"
+            "3.0 02/04/2021 Intégration SNS v3.7.17\n"
+            "Table des matières\n"
+            "1 Préambule 4"
+        ),
+    ]
+    ref, version = extract_document_metadata(pages)
+    assert ref == "ANSSI-BP-031"
+    assert version == "v3.0"
+
+
+def test_metadata_handles_french_and_english_revision_tables() -> None:
+    french_pages = [
+        "DAT-NT-19\nNote technique",
+        (
+            "Évolutions du document :\n"
+            "Version Date Nature des modifications\n"
+            "1.0 1er octobre 2014 Version initiale\n"
+            "1.1 9 octobre 2014 Corrections mineures\n"
+            "Pour toute remarque :\n"
+            "Contact ANSSI"
+        ),
+    ]
+    assert extract_document_metadata(french_pages) == ("DAT-NT-19", "v1.1")
+
+    english_pages = [
+        "ANSSI-PA-120\nEnglish guide",
+        (
+            "Document history\n"
+            "2.1 July 13, 2024 Major update\n"
+            "1.0 March 2, 2021 Initial release\n"
+            "Table of contents\n"
+            "1 Introduction 4"
+        ),
+    ]
+    assert extract_document_metadata(english_pages) == ("ANSSI-PA-120", "v2.1")
+
+
+def test_metadata_ignores_licence_ouverte_boilerplate_and_prefers_cover_page() -> None:
+    boilerplate_only = [
+        "ANSSI-PA-119\nGuide ANSSI",
+        (
+            "Ce document est placé sous Licence Ouverte / Open Licence v2.0.\n"
+            "Conformément à la Licence Ouverte v2.0, il peut être réutilisé librement."
+        ),
+    ]
+    assert extract_document_metadata(boilerplate_only) == ("ANSSI-PA-119", "")
+
+    cover_vs_page2 = [
+        "FICHE MÉTHODE HOMOLOGATION ET ISO27001\nversion 1.0 \u2013 Mai 2025",
+        "Comparaison avec Homologation version 2.1 (2025).",
+    ]
+    assert extract_document_metadata(cover_vs_page2) == ("", "v1.0")
+    assert extract_document_metadata([]) == ("", "")
+
+
 def test_chunk_pages_splits_sections_and_recommendations() -> None:
     pages = [
         "\n".join(
