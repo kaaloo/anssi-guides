@@ -68,12 +68,23 @@ def test_chunk_pages_splits_sections_and_recommendations() -> None:
     assert rec_map["M5"].page_start == 2
 
 
-def test_chunk_pages_splits_oversized_prose() -> None:
-    long_body = "\n\n".join(f"Paragraphe {i} " + ("texte " * 40) for i in range(6))
-    chunks = chunk_pages([f"1 Introduction\n{long_body}"], max_chunk_chars=500)
+def test_chunk_pages_splits_oversized_prose_with_exact_page_bounds() -> None:
+    pages = [
+        "1 Introduction\n\nAlpha " + ("texte " * 50),
+        "Beta " + ("texte " * 50),
+        "Gamma " + ("texte " * 50),
+    ]
+    chunks = chunk_pages(pages, max_chunk_chars=360)
     assert len(chunks) >= 3
-    assert all(len(c.content) <= 500 for c in chunks)
+    assert all(len(c.content) <= 360 for c in chunks)
     assert all(c.section_heading == "1 Introduction" for c in chunks)
+
+    alpha_chunk = next(c for c in chunks if "Alpha" in c.content)
+    gamma_chunk = next(c for c in chunks if "Gamma" in c.content)
+    assert alpha_chunk.page_start == 1
+    assert alpha_chunk.page_end == 1
+    assert gamma_chunk.page_start == 3
+    assert gamma_chunk.page_end == 3
 
 
 def test_extract_pdf_bytes_pypdfium2_and_pypdf_fallback(

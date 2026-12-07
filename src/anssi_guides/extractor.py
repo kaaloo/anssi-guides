@@ -134,49 +134,83 @@ def _detect_marker(line: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _split_long_text(text: str, max_chars: int) -> list[str]:
-    """Split oversized prose on paragraph or line boundaries within max_chars."""
-    if len(text) <= max_chars:
-        return [text]
+def _split_paged_lines(
+    paged_lines: Sequence[tuple[int, str]],
+    max_chars: int,
+) -> list[tuple[int, int, str]]:
+    """Split page-tagged lines within max_chars while preserving exact page bounds."""
+    if not paged_lines:
+        return []
 
-    parts: list[str] = []
-    paragraphs = [p.strip() for p in re.split(r"\n{2,}", text) if p.strip()]
-    if len(paragraphs) <= 1:
-        paragraphs = [line.strip() for line in text.split("\n") if line.strip()]
+    # Group contiguous non-empty lines into paragraphs carrying (start_page, end_page, text).
+    paragraphs: list[tuple[int, int, str]] = []
+    para_lines: list[str] = []
+    para_start = paged_lines[0][0]
+    para_end = paged_lines[0][0]
 
-    buf: list[str] = []
+    for page_no, line in paged_lines:
+        if not line:
+            if para_lines:
+                paragraphs.append((para_start, para_end, "\n".join(para_lines)))
+                para_lines = []
+            continue
+        if not para_lines:
+            para_start = page_no
+        para_end = page_no
+        para_lines.append(line)
+    if para_lines:
+        paragraphs.append((para_start, para_end, "\n".join(para_lines)))
+
+    use_lines = any(len(p_text) > max_chars for _, _, p_text in paragraphs)
+    if use_lines:
+        units = [(page_no, page_no, line) for page_no, line in paged_lines if line]
+        sep = "\n"
+    else:
+        units = paragraphs
+        sep = "\n\n"
+    sep_len = len(sep)
+
+    parts: list[tuple[int, int, str]] = []
+    buf_texts: list[str] = []
+    buf_start = 0
+    buf_end = 0
     buf_len = 0
-    for para in paragraphs:
-        if len(para) > max_chars:
-            if buf:
-                parts.append("\n\n".join(buf))
-                buf = []
+
+    for u_start, u_end, u_text in units:
+        if len(u_text) > max_chars:
+            if buf_texts:
+                parts.append((buf_start, buf_end, sep.join(buf_texts)))
+                buf_texts = []
                 buf_len = 0
-            # Hard-wrap very long unbroken blocks on word boundaries.
             start = 0
-            while start < len(para):
-                end = min(start + max_chars, len(para))
-                if end < len(para):
-                    space_idx = para.rfind(" ", start + max_chars // 2, end)
+            while start < len(u_text):
+                end = min(start + max_chars, len(u_text))
+                if end < len(u_text):
+                    space_idx = u_text.rfind(" ", start + max_chars // 2, end)
                     if space_idx > start:
                         end = space_idx
-                piece = para[start:end].strip()
+                piece = u_text[start:end].strip()
                 if piece:
-                    parts.append(piece)
+                    parts.append((u_start, u_end, piece))
                 start = end
             continue
 
-        added_len = len(para) + (2 if buf else 0)
-        if buf and buf_len + added_len > max_chars:
-            parts.append("\n\n".join(buf))
-            buf = [para]
-            buf_len = len(para)
+        added_len = len(u_text) + (sep_len if buf_texts else 0)
+        if buf_texts and buf_len + added_len > max_chars:
+            parts.append((buf_start, buf_end, sep.join(buf_texts)))
+            buf_texts = [u_text]
+            buf_start = u_start
+            buf_end = u_end
+            buf_len = len(u_text)
         else:
-            buf.append(para)
+            if not buf_texts:
+                buf_start = u_start
+            buf_end = u_end
+            buf_texts.append(u_text)
             buf_len += added_len
 
-    if buf:
-        parts.append("\n\n".join(buf))
+    if buf_texts:
+        parts.append((buf_start, buf_end, sep.join(buf_texts)))
     return parts
 
 
@@ -189,20 +223,17 @@ def chunk_pages(
     if not pages:
         return []
 
-    raw_segments: list[tuple[int, int, str, str, list[str]]] = []
+    raw_segments: list[tuple[str, str, list[tuple[int, str]]]] = []
     current_section = ""
     current_rec = ""
     current_heading = ""
-    seg_start = 1
-    seg_end = 1
-    seg_lines: list[str] = []
+    seg_lines: list[tuple[int, str]] = []
     expect_rec_title = False
 
     def flush() -> None:
         nonlocal seg_lines
-        body = "\n".join(seg_lines).strip()
-        if body:
-            raw_segments.append((seg_start, seg_end, current_heading, current_rec, [body]))
+        if any(text for _, text in seg_lines):
+            raw_segments.append((current_heading, current_rec, seg_lines))
         seg_lines = []
 
     for page_idx, raw_page in enumerate(pages, start=1):
@@ -216,30 +247,26 @@ def chunk_pages(
             if marker is not None:
                 kind, rec_id, title_part = marker
                 flush()
-                seg_start = page_idx
-                seg_end = page_idx
                 if kind == "section":
                     current_section = title_part
                     current_rec = ""
                     current_heading = title_part
                     expect_rec_title = False
-                    seg_lines = [title_part]
+                    seg_lines = [(page_idx, title_part)]
                 else:
                     current_rec = rec_id
                     if title_part:
                         current_heading = f"{rec_id} — {title_part}"
                         expect_rec_title = False
-                        seg_lines = [current_heading]
+                        seg_lines = [(page_idx, current_heading)]
                     else:
                         current_heading = rec_id
                         expect_rec_title = True
-                        seg_lines = [rec_id]
+                        seg_lines = [(page_idx, rec_id)]
                 continue
 
             if not seg_lines:
-                seg_start = page_idx
                 current_heading = current_heading or current_section
-            seg_end = page_idx
 
             if expect_rec_title and line:
                 # Attach the immediately following title line (e.g. "Effectuer une analyse...")
@@ -247,14 +274,13 @@ def chunk_pages(
                     current_heading = f"{current_rec} — {line}"
                 expect_rec_title = False
 
-            seg_lines.append(line)
+            seg_lines.append((page_idx, line))
 
     flush()
 
     chunks: list[ExtractedChunk] = []
-    for p_start, p_end, heading, rec_id, bodies in raw_segments:
-        text = "\n".join(bodies).strip()
-        for piece in _split_long_text(text, max_chunk_chars):
+    for heading, rec_id, paged_lines in raw_segments:
+        for p_start, p_end, piece in _split_paged_lines(paged_lines, max_chunk_chars):
             chunks.append(
                 ExtractedChunk(
                     chunk_index=len(chunks),
