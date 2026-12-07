@@ -254,17 +254,38 @@ def test_portable_skill_bundle_structure() -> None:
     assert skill_md.is_file()
     text = skill_md.read_text(encoding="utf-8")
     assert text.startswith("---\nname: anssi-guides\n")
-    assert "securite-developpement" in text
     assert "scripts/anssi_guides.py" in text
 
-    # All progressive-disclosure references exist; static catalogue.md is retired
+    desc_line = next(line for line in text.splitlines() if line.startswith("description:"))
+    desc_val = desc_line.split(":", 1)[1].strip().strip('"')
+    assert len(desc_val) <= 1024
+
+    # All progressive-disclosure references and conditional modules exist; catalogue.md is retired
     for rel in (
+        "references/checklist.md",
+        "references/valeurs-anssi.md",
+        "references/sources.md",
+        "references/rapport.md",
+        "references/findings-schema.json",
+        "references/modules/langage-c.md",
+        "references/modules/langage-rust.md",
+        "references/modules/cms.md",
+        "references/modules/ia-generative.md",
         "references/architecture-et-infra.md",
         "references/revue-configuration.md",
         "references/gouvernance-et-risques.md",
     ):
-        assert (SKILL_DIR / rel).is_file()
-        assert rel in text
+        assert (SKILL_DIR / rel).is_file(), f"Missing skill resource: {rel}"
+        assert rel in text or Path(rel).name in text
+
+    schema = json.loads((SKILL_DIR / "references/findings-schema.json").read_text(encoding="utf-8"))
+    assert schema["properties"]["findings"]["items"]["properties"]["domaine"]["maximum"] == 17
+    assert set(schema["properties"]["findings"]["items"]["properties"]["module"]["enum"]) == {
+        "langage-c",
+        "langage-rust",
+        "cms",
+        "ia-generative",
+    }
     assert not (SKILL_DIR / "references" / "catalogue.md").exists()
 
 

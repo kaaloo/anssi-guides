@@ -10,7 +10,7 @@ Boîte à outils autonome et multi-agents pour rechercher, consulter et citer le
 
 1. **Index plein texte SQLite FTS5 incrémental** — construit depuis l'[API canonique MesServicesCyber](https://messervices.cyber.gouv.fr/api/guides) (guides français et exceptions anglaises sans équivalent français) avec découpage par section et recommandation, et publié via un tag de GitHub Release glissant (`index-latest`).
 2. **CLI de recherche sans dépendance externe** — script Python reposant uniquement sur la bibliothèque standard (`skills/anssi-guides/scripts/anssi_guides.py`, également packagé en `anssi-guides`), exécutable directement avec `python3` sans environnement virtuel.
-3. **Skill d'agent portable** — skill autonome en français sous `skills/anssi-guides/` (`SKILL.md` + guides spécialisés sous `references/`) pour la recherche de guides, la revue d'architecture et d'infrastructure, la revue de configuration et l'analyse gouvernance/risques.
+3. **Skill d'agent portable unifiée** — skill autonome sous `skills/anssi-guides/` (`SKILL.md` + `references/` et `references/modules/`) combinant 3 modes (**recherche / référence**, **conception / conseil**, **audit de conformité d'architecture et de base de code**), une checklist de 17 domaines du socle + 4 modules conditionnels (C, Rust, CMS, IA générative/RAG/agentique) adossée à 27 guides ANSSI suivis (★) et au référentiel DINUM, les tables de valeurs chiffrées réconciliées (`valeurs-anssi.md`) et la recherche plein texte sur l'ensemble des ~133 guides ANSSI.
 
 ## Utilisation rapide (CLI et Skill d'agent)
 
@@ -82,4 +82,5 @@ Voir [`.env.example`](.env.example) pour les variables d'environnement (ne jamai
 ## Licence et attribution
 
 - **Code, scripts, workflows et fichiers de la skill :** [Licence Apache 2.0](LICENSE) (voir également [NOTICE](NOTICE)).
+- **Socle de checklist, tables de valeurs, gabarit de rapport et modules C/Rust/CMS :** Intègre et étend le travail open source de la DINUM / Etalab ([`etalab-ia/skills`](https://github.com/etalab-ia/skills), `securite-developpement`, licence MIT), enrichi par des guides ANSSI supplémentaires vérifiés dans l'index FTS5.
 - **Contenu indexé des guides ANSSI (artefacts GitHub Releases uniquement, jamais versionnés dans Git) :** Publié par l'**ANSSI** ([cyber.gouv.fr](https://cyber.gouv.fr/) / [messervices.cyber.gouv.fr](https://messervices.cyber.gouv.fr/)) et réutilisable sous [**Licence Ouverte / Open Licence v2.0 (Etalab)**](https://www.etalab.gouv.fr/licence-ouverte-open-licence/) (certains guides antérieurs à 2017 restent sous Licence Ouverte v1.0). Toujours se référer au PDF officiel de l'ANSSI pour la formulation faisant foi et le numéro de version.

@@ -871,7 +871,10 @@ def _cmd_search(args: argparse.Namespace) -> int:
             if meta_parts:
                 print(f"  {' | '.join(meta_parts)}")
             if g["is_tracked"]:
-                print("  ↳ ★ Guide suivi dans la skill `securite-developpement` (dev applicatif)")
+                print(
+                    "  ↳ ★ Guide intégré dans la checklist anssi-guides "
+                    "(voir references/checklist.md et references/valeurs-anssi.md)"
+                )
             print(f"  {g['url']}")
         print()
 
@@ -1102,8 +1105,9 @@ def _cmd_show(args: argparse.Namespace) -> int:
     print(f"- **Fiche officielle :** {guide_data['url']}")
     if guide_data["is_tracked"]:
         print(
-            "- **Aiguillage ★ :** Ce guide est déjà digéré règle par règle dans la skill "
-            "`securite-developpement` (utiliser cette skill pour les questions de développement)."
+            "- **Checklist ★ :** Ce guide est intégré dans la checklist de la skill "
+            "`anssi-guides` (voir `references/checklist.md`, `references/valeurs-anssi.md` "
+            "et `references/sources.md`)."
         )
     print()
     if guide_data.get("description"):
@@ -1392,12 +1396,12 @@ def _add_guide_filter_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--tracked-only",
         action="store_true",
-        help="Show only ★ guides tracked by securite-developpement.",
+        help="Show only ★ guides tracked by the anssi-guides checklist.",
     )
     parser.add_argument(
         "--exclude-tracked",
         action="store_true",
-        help="Exclude ★ guides tracked by securite-developpement.",
+        help="Exclude ★ guides tracked by the anssi-guides checklist.",
     )
     parser.add_argument(
         "--live",

@@ -11,5 +11,19 @@
   "selection-dun-logiciel-libre",
   "mise-en-oeuvre-securisee-dun-cms",
   "regles-de-programmation-pour-le-developpement-securise-de-logiciels-en-langage-c",
-  "regles-de-programmation-pour-le-developpement-dapplications-securisees-en-rust"
+  "regles-de-programmation-pour-le-developpement-dapplications-securisees-en-rust",
+  "essentiels-idor",
+  "recommandations-de-securite-relatives-au-deploiement-de-conteneurs-docker",
+  "fondamentaux-sauvegarde-systemes-dinformation",
+  "sauvegarde-des-systemes-dinformation",
+  "architecture-securisee-de-si",
+  "zero-trust",
+  "recommandations-relatives-linterconnexion-dun-si-internet",
+  "recommandations-relatives-ladministration-securisee-des-si",
+  "recommandations-pour-la-securisation-de-la-mise-en-oeuvre-du-protocole-openid-connect",
+  "recommandations-pour-lhebergement-des-si-sensibles-dans-le-cloud",
+  "Transition-post-quantique-protocole-TLS-1-3",
+  "recommandations-de-securite-pour-un-systeme-dia-generative",
+  "recommandations-securite-systeme-IA-generative-rag",
+  "essentiels-ia-agentique"
 ]

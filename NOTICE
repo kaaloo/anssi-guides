@@ -32,3 +32,13 @@ Unless otherwise stated inside an individual publication:
 Source attribution: ANSSI (https://cyber.gouv.fr / https://messervices.cyber.gouv.fr).
 The index is provided for search and citation convenience; always consult the
 official ANSSI publication PDF for authoritative wording and version status.
+
+---
+
+Attribution for DINUM security checklist base (MIT License)
+
+The base 14-domain security checklist, reconciled numeric tables
+(`valeurs-anssi.md`), audit report template (`rapport.md`, `findings-schema.json`),
+and conditional C, Rust, and CMS modules under `skills/anssi-guides/references/`
+incorporate and extend material from DINUM / Etalab's `securite-developpement`
+skill (https://github.com/etalab-ia/skills), distributed under the MIT License.

@@ -104,7 +104,7 @@ def test_parse_api_guides_rejects_invalid_invariants() -> None:
             tracked_ids=["fr-1"],
         )
 
-    with pytest.raises(ApiValidationError, match="Tracked securite-developpement"):
+    with pytest.raises(ApiValidationError, match="Tracked checklist"):
         parse_api_guides(
             [_sample_guide("fr-1")],
             included_english_ids=[],

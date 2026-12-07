@@ -88,7 +88,7 @@ jobs:
           FINGERPRINT=$(jq -r '.fingerprint' build/index/tracked-changes.json)
           MARKER="tracked-changes-fingerprint:${FINGERPRINT}"
           gh label create tracked-guide-update \
-            --description "Mise à jour détectée sur un guide ANSSI suivi par securite-developpement (★)" \
+            --description "Mise à jour détectée sur un guide ANSSI suivi par la checklist anssi-guides (★)" \
             --color "FBCA04" \
             --force
           EXISTING=$(gh issue list \

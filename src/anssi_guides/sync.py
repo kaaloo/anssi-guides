@@ -84,7 +84,7 @@ class TrackedGuideSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class TrackedGuideChange:
-    """Detected change on a ★ guide tracked by securite-developpement."""
+    """Detected change on a ★ guide tracked by the anssi-guides checklist."""
 
     guide_id: str
     nom: str
@@ -342,13 +342,14 @@ def render_tracked_changes_markdown(
     fingerprint = tracked_changes_fingerprint(changes)
     lines = [
         f"<!-- tracked-changes-fingerprint:{fingerprint} -->",
-        "## Mises à jour détectées sur les guides ANSSI suivis (★ `securite-developpement`)",
+        "## Mises à jour détectées sur les guides ANSSI suivis (★ checklist `anssi-guides`)",
         "",
         f"Dernière détection automatique : `{built_at}`.",
         "",
-        "Les guides ci-dessous font partie des 13 publications ANSSI digérées dans "
-        "`securite-developpement` (`tracked-guide-ids.json`). Vérifier les changements "
-        "et rejouer l'extraction si nécessaire.",
+        "Les guides ci-dessous font partie des publications ANSSI intégrées dans "
+        "la checklist `anssi-guides` (`tracked-guide-ids.json`). Vérifier les changements "
+        "et mettre à jour `references/checklist.md`, `references/valeurs-anssi.md`, "
+        "`references/sources.md` ou `references/modules/` si nécessaire.",
         "",
         "| Guide | Date API précédente | Nouvelle date API | Changements détectés | Fiche |",
         "|---|---|---|---|---|",

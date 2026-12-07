@@ -52,7 +52,7 @@ def test_canonical_guide_id_lists() -> None:
     )
 
     assert english_ids == ["ANSSI-views-on-crypto-agility"]
-    assert len(tracked_ids) == 13
+    assert len(tracked_ids) == 27
     assert len(tracked_ids) == len(set(tracked_ids))
 
 

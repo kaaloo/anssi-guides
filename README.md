@@ -10,7 +10,7 @@ A self-contained, cross-harness toolkit for searching, inspecting, and citing of
 
 1. **Incremental SQLite FTS5 full-text index** — built from the canonical [MesServicesCyber API](https://messervices.cyber.gouv.fr/api/guides) (French guides plus explicit English-without-French-equivalent exceptions) with section/recommendation-aware sub-page chunking and published via a rolling GitHub Release tag (`index-latest`).
 2. **Stdlib-only query CLI** — single-file Python standard-library CLI (`skills/anssi-guides/scripts/anssi_guides.py`, also packaged as `anssi-guides`) that runs directly with plain `python3` and zero third-party runtime dependencies.
-3. **Portable Agent Skill** — self-contained French skill under `skills/anssi-guides/` (`SKILL.md` + progressive-disclosure playbooks in `references/`) for catalogue Q&A, architecture/infrastructure review, configuration hardening, and governance/risk analysis.
+3. **Unified Portable Agent Skill** — self-contained skill under `skills/anssi-guides/` (`SKILL.md` + progressive-disclosure `references/` and `references/modules/`) combining 3 modes (**search/reference**, **architecture & coding advice**, and **codebase/architecture compliance audit**), a 17-domain security checklist + 4 conditional modules (C, Rust, CMS, Generative AI/RAG/Agentic) backed by 27 tracked ANSSI guides (★) and DINUM best practices, reconciled numeric reference tables (`valeurs-anssi.md`), and live full-text lookup across all ~133 ANSSI guides.
 
 ## Quick Usage (CLI & Agent Skill)
 
@@ -82,4 +82,5 @@ See [`.env.example`](.env.example) for runtime environment variables (never comm
 ## Licensing & Attribution
 
 - **Code, scripts, workflows, and Agent Skill files:** [Apache License 2.0](LICENSE) (see also [NOTICE](NOTICE)).
+- **Base security checklist, numeric tables, audit template, and C/Rust/CMS modules:** Incorporates and extends material from DINUM / Etalab's [`etalab-ia/skills`](https://github.com/etalab-ia/skills) (`securite-developpement`, MIT License), augmented with additional ANSSI guides verified against the live FTS5 index.
 - **Indexed ANSSI guide content (GitHub Release artifacts only, never committed to git):** Published by **ANSSI** ([cyber.gouv.fr](https://cyber.gouv.fr/) / [messervices.cyber.gouv.fr](https://messervices.cyber.gouv.fr/)) and reusable under [**Licence Ouverte / Open Licence v2.0 (Etalab)**](https://www.etalab.gouv.fr/licence-ouverte-open-licence/) (certain pre-2017 guides remain under Licence Ouverte v1.0). Always refer to the official ANSSI PDF for authoritative text and document version.

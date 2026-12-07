@@ -2,16 +2,16 @@
 
 Utiliser ce guide pour vérifier des paramètres techniques concrets (protocoles cryptographiques, transition post-quantique, OpenID Connect, durcissement Linux/Windows/ESXi, serveurs DNS, Wi-Fi, journalisation).
 
-## 1. Arbitrer la frontière ★ avec `securite-developpement`
+## 1. Consulter d'abord les valeurs consolidées et la checklist (guides ★)
 
-Avant de lire un PDF pour une question liée au code, aux API, au reverse proxy TLS applicatif, aux bases de données relationnelles ou au DevSecOps :
+Les 27 guides suivis dans la checklist (marqués ★) disposent déjà de leurs règles et valeurs chiffrées consolidées dans [`checklist.md`](checklist.md) et [`valeurs-anssi.md`](valeurs-anssi.md) :
 
 ```bash
 python3 scripts/anssi_guides.py list --tracked-only
 ```
 
-- **Si le sujet relève d'un guide ★ en contexte de développement d'application** : basculer sur `securite-developpement` qui expose déjà les règles chiffrées avec traçabilité (`[TLS R3]`, `[ESS-BDD]`…).
-- **Si le sujet porte sur une brique hors ★** (ex. OpenID Connect, transition post-quantique TLS 1.3, DNS, Wi-Fi, ESXi, administration SI) ou sur l'infrastructure système/réseau : poursuivre avec `anssi-guides`.
+- Pour TLS, cryptographie/PQC, MFA/mots de passe, navigateur/API, journalisation, Docker, OIDC, sauvegarde ou IA/RAG : consulter [`valeurs-anssi.md`](valeurs-anssi.md) et [`checklist.md`](checklist.md), puis utiliser `read --rec <ID>` pour citer le libellé exact si nécessaire.
+- Pour toute brique hors des 27 guides suivis (ex. DNS, Wi-Fi, ESXi, Stormshield, OpenSSH, Active Directory, IPsec/SSHv2 post-quantique) : rechercher directement dans l'index complet.
 
 ## 2. Vérifier chaque paramètre chiffré dans le texte source
 
@@ -23,4 +23,4 @@ python3 scripts/anssi_guides.py read <guide_id> --rec R3
 python3 scripts/anssi_guides.py read <guide_id> --section "chiffrement" --limit 5
 ```
 
-En cas de doute sur l'édition (ex. fiche « Mécanismes cryptographiques » contenant plusieurs PDF), filtrer par document via `--doc <nom-fichier>` et vérifier la version/année dans l'en-tête renvoyé par `read`.
+En cas de doute sur l'édition (ex. fiche « Mécanismes cryptographiques » contenant `ANSSI-PA-079` et `ANSSI-PG-083` v3.00), filtrer par document via `--doc <nom-fichier>` et vérifier la version/année dans l'en-tête renvoyé par `read`.

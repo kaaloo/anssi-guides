@@ -1,13 +1,14 @@
 # Playbook : Architecture réseau et infrastructure
 
-Utiliser ce guide pour les revues d'architecture SI, passerelles Internet, pare-feu, DNS, Active Directory, Wi-Fi, virtualisation, nomadisme, conteneurs ou systèmes industriels (ICS/SCADA).
+Utiliser ce guide en complément des **domaines 15 à 17** de [`checklist.md`](checklist.md) pour les revues approfondies d'architecture SI, passerelles Internet, pare-feu, DNS, Active Directory, Wi-Fi, virtualisation, nomadisme ou systèmes industriels (ICS/SCADA).
 
 ## 1. Repérer les guides de référence par domaine
 
 ```bash
-python3 scripts/anssi_guides.py search "interconnexion internet passerelle" --exclude-tracked
-python3 scripts/anssi_guides.py search "administration securisee" --exclude-tracked
+python3 scripts/anssi_guides.py search "interconnexion internet passerelle"
+python3 scripts/anssi_guides.py search "administration securisee"
 python3 scripts/anssi_guides.py search "Active Directory" --exclude-tracked
+python3 scripts/anssi_guides.py search "architecture DNS" --exclude-tracked
 python3 scripts/anssi_guides.py search "virtualisation" --exclude-tracked
 python3 scripts/anssi_guides.py search "systemes industriels" --exclude-tracked
 ```
