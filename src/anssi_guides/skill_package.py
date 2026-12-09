@@ -59,6 +59,13 @@ DISALLOWED_NETWORK_MODULES = frozenset(
 MAX_PACKAGE_BYTES = 100 * 1024 * 1024
 MAX_SKILL_MD_BYTES = 10 * 1024 * 1024
 MAX_FILE_COUNT = 100
+
+# Empirically verified safe limits for gemini.google.com/customize/skills Save/Create RPC
+# (larger archives >= ~3.8 MB / > 20 files trigger backend save failures / duplicate-name retries).
+GEMINI_WEB_MAX_UNCOMPRESSED_BYTES = 1_450_000
+GEMINI_WEB_MAX_SHARD_BYTES = 750_000
+GEMINI_WEB_MAX_FILE_COUNT = 19
+
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 _ONLINE_STUB = """def _offline_disabled(feature: str) -> Any:
@@ -137,8 +144,9 @@ def _adapt_skill_md_for_offline(text: str) -> str:
         "`anssi-index.sqlite.gz` dans le cache XDG (`~/.cache/anssi-guides`, surchargeable par "
         "`ANSSI_GUIDES_CACHE_DIR`). Ajouter `--live` sur `search`, `list` ou `show` pour "
         "interroger l'API MesServicesCyber en temps réel.",
-        "Cette archive Gemini embarque l'index complet hors ligne (`scripts/anssi-index.json`) "
-        "et fonctionne sans accès réseau ni appel API externe.",
+        "Cette archive Gemini embarque hors ligne le catalogue complet des guides, leurs "
+        "documents/URLs officielles et un index compact des recommandations et sections "
+        "(`scripts/anssi-index.json`), sans accès réseau ni appel API externe.",
         context="SKILL.md cache/live paragraph",
     )
     return updated
@@ -178,7 +186,7 @@ def _adapt_gouvernance_md_for_offline(text: str) -> str:
 
 
 def strip_online_code(source: str) -> str:
-    """Strip network imports and online functions from canonical anssi_guides.py."""
+    """Strip network imports, online functions, and URL literals from anssi_guides.py."""
     lines = [
         line
         for line in source.splitlines(keepends=True)
@@ -198,13 +206,66 @@ def strip_online_code(source: str) -> str:
     if not pattern.search(text):
         raise SkillPackageError("Could not locate ONLINE-ONLY markers in anssi_guides.py")
     text = pattern.sub(_ONLINE_STUB, text, count=1)
-    # Collapse excess blank lines created by stripped imports.
+    text = re.sub(r"https://[^\s\"')]+", "offline://disabled", text)
     text = re.sub(r"\n{4,}", "\n\n\n", text)
     return text
 
 
-def export_index_json_bytes(db_or_gz_path: Path) -> tuple[bytes, int, int]:
-    """Export anssi-index.sqlite(.gz) into compact UTF-8 JSON bytes."""
+def _compact_json_bytes(obj: Any) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _truncate_text(text: str, max_chars: int) -> str:
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    cut = text[: max_chars - 1].rstrip()
+    if " " in cut and len(cut) > max_chars // 2:
+        cut = cut.rsplit(" ", 1)[0]
+    return f"{cut}…"
+
+
+def _build_section_summary_rows(
+    chunks: list[dict[str, Any]],
+    doc_to_idx: dict[str, int],
+    *,
+    guides_with_recs: set[str],
+    max_summary_chars: int,
+) -> list[list[Any]]:
+    """Build one compact section-map chunk per guide lacking rec_id recommendations."""
+    by_guide: dict[str, list[dict[str, Any]]] = {}
+    for ch in chunks:
+        gid = str(ch["guide_id"])
+        if gid not in guides_with_recs:
+            by_guide.setdefault(gid, []).append(ch)
+
+    rows: list[list[Any]] = []
+    for gid in sorted(by_guide):
+        g_chunks = by_guide[gid]
+        first_doc_idx = doc_to_idx[str(g_chunks[0]["doc_id"])]
+        min_page = min(int(c["page_start"]) for c in g_chunks)
+        max_page = max(int(c["page_end"]) for c in g_chunks)
+        seen_headings: set[str] = set()
+        parts: list[str] = []
+        for ch in g_chunks:
+            heading = str(ch.get("section_heading") or "").strip()
+            if heading and heading not in seen_headings:
+                seen_headings.add(heading)
+                parts.append(f"{heading} (p.{ch['page_start']})")
+        if not parts:
+            parts.append(str(g_chunks[0].get("content") or "").strip())
+        summary = _truncate_text(" | ".join(parts), max_summary_chars)
+        rows.append([first_doc_idx, 0, min_page, max_page, "Sommaire indexé", "", summary])
+    return rows
+
+
+def export_compact_index_files(
+    db_or_gz_path: Path,
+    *,
+    max_total_json_bytes: int,
+    max_shard_bytes: int = GEMINI_WEB_MAX_SHARD_BYTES,
+    max_shards: int = 2,
+) -> tuple[dict[str, bytes], int, int]:
+    """Export SQLite index into budget-fitted, sharded compact JSON entries."""
     if not db_or_gz_path.is_file():
         raise SkillPackageError(f"Index file not found: {db_or_gz_path}")
 
@@ -228,10 +289,22 @@ def export_index_json_bytes(db_or_gz_path: Path) -> tuple[bytes, int, int]:
             if "schema_version" not in meta:
                 raise SkillPackageError("SQLite index is missing meta.schema_version")
             guides = [
-                dict(row) for row in conn.execute("SELECT * FROM guides ORDER BY id").fetchall()
+                {k: v for k, v in dict(row).items() if k != "description_html"}
+                for row in conn.execute("SELECT * FROM guides ORDER BY id").fetchall()
             ]
             documents = [
-                dict(row)
+                {
+                    "doc_id": str(row["doc_id"]),
+                    "guide_id": str(row["guide_id"]),
+                    "libelle": str(row["libelle"]),
+                    "url": str(row["url"]),
+                    "filename": str(row["filename"]),
+                    "extension": str(row["extension"]),
+                    "status": str(row["status"]),
+                    "anssi_ref": str(row["anssi_ref"]),
+                    "doc_version": str(row["doc_version"]),
+                    "page_count": int(row["page_count"]),
+                }
                 for row in conn.execute("SELECT * FROM documents ORDER BY doc_id").fetchall()
             ]
             chunks = [
@@ -243,14 +316,121 @@ def export_index_json_bytes(db_or_gz_path: Path) -> tuple[bytes, int, int]:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
 
-    payload: dict[str, Any] = {
+    meta["offline_profile"] = "gemini-compact"
+    meta["source_chunk_count"] = str(len(chunks))
+    doc_to_idx: dict[str, int] = {str(d["doc_id"]): i for i, d in enumerate(documents)}
+    rec_chunks = [c for c in chunks if str(c.get("rec_id") or "").strip()]
+    guides_with_recs = {str(c["guide_id"]) for c in rec_chunks}
+
+    def render_rows(char_cap: int) -> list[list[Any]]:
+        rows: list[list[Any]] = [
+            [
+                doc_to_idx[str(c["doc_id"])],
+                int(c["chunk_index"]),
+                int(c["page_start"]),
+                int(c["page_end"]),
+                str(c.get("section_heading") or ""),
+                str(c.get("rec_id") or ""),
+                _truncate_text(str(c["content"]), char_cap),
+            ]
+            for c in rec_chunks
+        ]
+        summary_cap = 0 if char_cap == 0 else min(max(char_cap * 2, 320), 900)
+        rows.extend(
+            _build_section_summary_rows(
+                chunks,
+                doc_to_idx,
+                guides_with_recs=guides_with_recs,
+                max_summary_chars=summary_cap,
+            )
+        )
+        return rows
+
+    base_payload: dict[str, Any] = {
         "meta": meta,
         "guides": guides,
         "documents": documents,
-        "chunks": chunks,
+        "shards": ["anssi-index-part-01.json", "anssi-index-part-02.json"],
     }
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return encoded, len(guides), len(chunks)
+    base_bytes = len(_compact_json_bytes(base_payload))
+    chunk_budget = max_total_json_bytes - base_bytes
+    if chunk_budget < 0:
+        raise SkillPackageError(
+            f"Guide/document metadata ({base_bytes} B) exceeds budget ({max_total_json_bytes} B)"
+        )
+
+    # Use full untruncated chunks when the entire corpus already fits within budget.
+    full_rows = render_rows(0)
+    if len(_compact_json_bytes(full_rows)) <= chunk_budget:
+        selected_rows = full_rows
+    else:
+        lo, hi = 60, 1200
+        best_rows: list[list[Any]] | None = None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            candidate = render_rows(mid)
+            if len(_compact_json_bytes(candidate)) <= chunk_budget:
+                best_rows = candidate
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if best_rows is None:
+            # Extreme fallback: drop rec chunks incrementally if even cap=60 exceeds budget
+            selected_rows = []
+            for row in render_rows(80):
+                trial = [*selected_rows, row]
+                if len(_compact_json_bytes(trial)) > chunk_budget:
+                    break
+                selected_rows = trial
+        else:
+            selected_rows = best_rows
+
+    meta["chunk_count"] = str(len(selected_rows))
+
+    # Pack selected_rows into <= max_shards files under max_shard_bytes (inline if tiny).
+    inline_payload: dict[str, Any] = {
+        "meta": meta,
+        "guides": guides,
+        "documents": documents,
+        "chunk_rows": selected_rows,
+    }
+    inline_bytes = _compact_json_bytes(inline_payload)
+    if len(inline_bytes) <= max_shard_bytes and len(inline_bytes) <= max_total_json_bytes:
+        return {"scripts/anssi-index.json": inline_bytes}, len(guides), len(selected_rows)
+
+    shards_data: list[list[list[Any]]] = []
+    cur: list[list[Any]] = []
+    cur_bytes = 2  # [] brackets
+    for row in selected_rows:
+        row_bytes = len(_compact_json_bytes(row))
+        added = row_bytes + (1 if cur else 0)
+        if cur and cur_bytes + added > max_shard_bytes:
+            shards_data.append(cur)
+            cur = [row]
+            cur_bytes = 2 + row_bytes
+        else:
+            cur.append(row)
+            cur_bytes += added
+    if cur:
+        shards_data.append(cur)
+
+    if len(shards_data) > max_shards:
+        raise SkillPackageError(
+            f"Required {len(shards_data)} index shards, exceeding max_shards={max_shards}"
+        )
+
+    shard_names = [f"anssi-index-part-{idx:02d}.json" for idx in range(1, len(shards_data) + 1)]
+    index_payload = {
+        "meta": meta,
+        "guides": guides,
+        "documents": documents,
+        "shards": shard_names,
+    }
+    out_files: dict[str, bytes] = {"scripts/anssi-index.json": _compact_json_bytes(index_payload)}
+    for shard_name, rows_part in zip(shard_names, shards_data, strict=True):
+        out_files[f"scripts/{shard_name}"] = _compact_json_bytes(rows_part)
+
+    return out_files, len(guides), len(selected_rows)
 
 
 def _validate_frontmatter(skill_md_text: str) -> str:
@@ -302,7 +482,12 @@ def _validate_offline_python_source(source: str, *, rel_path: str) -> None:
                 )
 
 
-def validate_gemini_skill_zip(zip_path: Path) -> PackageReport:
+def validate_gemini_skill_zip(
+    zip_path: Path,
+    *,
+    max_uncompressed_bytes: int = GEMINI_WEB_MAX_UNCOMPRESSED_BYTES,
+    max_files: int = GEMINI_WEB_MAX_FILE_COUNT,
+) -> PackageReport:
     """Validate that a .zip archive strictly meets all Gemini skill import constraints."""
     if not zip_path.is_file():
         raise SkillPackageError(f"Skill archive not found: {zip_path}")
@@ -319,9 +504,10 @@ def validate_gemini_skill_zip(zip_path: Path) -> PackageReport:
         infos = [info for info in zf.infolist() if not info.is_dir()]
         if not infos:
             raise SkillPackageError("Skill archive is empty")
-        if len(infos) > MAX_FILE_COUNT:
+        if len(infos) > min(MAX_FILE_COUNT, max_files):
             raise SkillPackageError(
-                f"Skill archive has {len(infos)} files, exceeding limit of {MAX_FILE_COUNT}"
+                f"Skill archive has {len(infos)} files, exceeding limit of "
+                f"{min(MAX_FILE_COUNT, max_files)}"
             )
 
         names = [info.filename for info in infos]
@@ -367,11 +553,18 @@ def validate_gemini_skill_zip(zip_path: Path) -> PackageReport:
                 if not isinstance(parsed_index, dict) or "guides" not in parsed_index:
                     raise SkillPackageError("scripts/anssi-index.json has invalid structure")
                 index_guides = len(parsed_index["guides"])
-                index_chunks = len(parsed_index.get("chunks") or [])
+                index_chunks += len(parsed_index.get("chunks") or [])
+                index_chunks += len(parsed_index.get("chunk_rows") or [])
+            elif rel.startswith("scripts/anssi-index-part-") and ext == ".json":
+                parsed_shard = json.loads(data.decode("utf-8"))
+                if not isinstance(parsed_shard, list):
+                    raise SkillPackageError(f"{rel} must contain a JSON array")
+                index_chunks += len(parsed_shard)
 
-        if total_uncompressed >= MAX_PACKAGE_BYTES:
+        if total_uncompressed >= MAX_PACKAGE_BYTES or total_uncompressed > max_uncompressed_bytes:
             raise SkillPackageError(
-                f"Total uncompressed content {total_uncompressed} bytes exceeds 100 MB limit"
+                f"Total uncompressed content {total_uncompressed} bytes exceeds limit "
+                f"({min(MAX_PACKAGE_BYTES, max_uncompressed_bytes)})"
             )
 
     sha256 = hashlib.sha256(zip_path.read_bytes()).hexdigest()
@@ -394,14 +587,14 @@ def build_gemini_skill_zip(
     db_path: Path,
     output_zip: Path = DEFAULT_OUTPUT_ZIP,
     sha256_output: Path | None = None,
+    max_uncompressed_bytes: int = GEMINI_WEB_MAX_UNCOMPRESSED_BYTES,
 ) -> PackageReport:
-    """Package skills/anssi-guides and an offline JSON index into a Gemini-ready .zip."""
+    """Package skills/anssi-guides and a compact offline JSON index into a Gemini-ready .zip."""
     if not skill_dir.is_dir():
         raise SkillPackageError(f"Skill directory not found: {skill_dir}")
 
-    index_json_bytes, _guides_count, _chunks_count = export_index_json_bytes(db_path)
-
     entries: dict[str, bytes] = {}
+    base_bytes = 0
     for file_path in sorted(skill_dir.rglob("*")):
         if not file_path.is_file():
             continue
@@ -424,8 +617,22 @@ def build_gemini_skill_zip(
         else:
             content = file_path.read_bytes()
         entries[rel] = content
+        base_bytes += len(content)
 
-    entries["scripts/anssi-index.json"] = index_json_bytes
+    json_budget = max_uncompressed_bytes - base_bytes
+    if json_budget <= 0:
+        raise SkillPackageError(
+            f"Base skill files ({base_bytes} B) exceed max_uncompressed_bytes "
+            f"({max_uncompressed_bytes} B)"
+        )
+
+    index_files, _guides_count, _chunks_count = export_compact_index_files(
+        db_path,
+        max_total_json_bytes=json_budget,
+        max_shard_bytes=GEMINI_WEB_MAX_SHARD_BYTES,
+        max_shards=max(1, GEMINI_WEB_MAX_FILE_COUNT - len(entries) - 1),
+    )
+    entries.update(index_files)
 
     output_zip.parent.mkdir(parents=True, exist_ok=True)
     tmp_zip = output_zip.with_suffix(".zip.tmp")
@@ -441,7 +648,11 @@ def build_gemini_skill_zip(
         tmp_zip.unlink(missing_ok=True)
         raise
 
-    report = validate_gemini_skill_zip(output_zip)
+    report = validate_gemini_skill_zip(
+        output_zip,
+        max_uncompressed_bytes=max_uncompressed_bytes,
+        max_files=GEMINI_WEB_MAX_FILE_COUNT,
+    )
     if sha256_output is not None:
         sha256_output.parent.mkdir(parents=True, exist_ok=True)
         sha256_output.write_text(
@@ -481,6 +692,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional output path for a SHA-256 checksum file.",
     )
     parser.add_argument(
+        "--max-uncompressed-bytes",
+        type=int,
+        default=GEMINI_WEB_MAX_UNCOMPRESSED_BYTES,
+        help="Maximum total uncompressed payload bytes for Gemini web compatibility.",
+    )
+    parser.add_argument(
         "--validate-only",
         action="store_true",
         help="Validate an existing --output archive without rebuilding.",
@@ -492,7 +709,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.validate_only:
-        report = validate_gemini_skill_zip(args.output)
+        report = validate_gemini_skill_zip(
+            args.output,
+            max_uncompressed_bytes=args.max_uncompressed_bytes,
+        )
     else:
         if args.db is None:
             parser.error("--db is required unless --validate-only is specified")
@@ -501,6 +721,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             db_path=args.db,
             output_zip=args.output,
             sha256_output=args.sha256_output,
+            max_uncompressed_bytes=args.max_uncompressed_bytes,
         )
     print(
         json.dumps(

@@ -131,6 +131,7 @@ def test_build_and_run_gemini_skill_zip_offline(
     assert (extracted / "scripts" / "anssi-index.json").is_file()
     assert "--live" not in (extracted / "SKILL.md").read_text(encoding="utf-8")
     assert "refresh" not in (extracted / "SKILL.md").read_text(encoding="utf-8")
+    assert "https://" not in script.read_text(encoding="utf-8")
 
     env_dir = tmp_path / "isolated-tmp"
     env_dir.mkdir()
@@ -262,3 +263,55 @@ def test_validate_gemini_skill_zip_rejects_invalid_archives(tmp_path: Path) -> N
         zf.writestr("scripts/bad.py", "import urllib.request\n")
     with pytest.raises(SkillPackageError, match="disallowed network module"):
         validate_gemini_skill_zip(net_zip)
+
+    # 5. Uncompressed payload limit enforced
+    big_zip = tmp_path / "big.zip"
+    with zipfile.ZipFile(big_zip, "w") as zf:
+        zf.writestr("SKILL.md", "---\nname: anssi-guides\ndescription: test\n---\n")
+        zf.writestr("references/big.txt", "x" * 2000)
+    with pytest.raises(SkillPackageError, match="uncompressed content"):
+        validate_gemini_skill_zip(big_zip, max_uncompressed_bytes=500)
+
+
+def test_sharded_compact_index_loads_and_queries_offline(
+    tmp_path: Path,
+    make_pdf: Callable[[list[list[str]]], bytes],
+) -> None:
+    from anssi_guides.skill_package import export_compact_index_files
+
+    sync_res = _build_fixture_index(tmp_path, make_pdf)
+    files, guide_count, chunk_count = export_compact_index_files(
+        sync_res.db_path,
+        max_total_json_bytes=50_000,
+        max_shard_bytes=300,
+        max_shards=5,
+    )
+    assert guide_count == 2
+    assert chunk_count >= 2
+    assert "scripts/anssi-index.json" in files
+    assert any(k.startswith("scripts/anssi-index-part-") for k in files)
+
+    bundle_dir = tmp_path / "bundle"
+    for rel, content in files.items():
+        target = bundle_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
+    cli_mod: Any = load_query_cli()
+    conn = cli_mod._open_bundled_memory_db(bundle_dir / "scripts" / "anssi-index.json")
+    try:
+        res = cli_mod._query_search_index(
+            conn,
+            query="RC4",
+            guide_id=None,
+            rec_id=None,
+            collection=None,
+            need=None,
+            theme=None,
+            tracked_only=False,
+            exclude_tracked=False,
+            limit=5,
+        )
+        assert [p["rec_id"] for p in res["passages"]] == ["R12"]
+    finally:
+        conn.close()

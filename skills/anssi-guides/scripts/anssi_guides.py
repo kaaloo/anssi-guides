@@ -268,6 +268,36 @@ def _verify_sqlite_file(db_path: Path) -> dict[str, str]:
         conn.close()
 
 
+def _load_bundled_json_bundle(json_path: Path) -> tuple[dict[str, Any], str]:
+    """Read bundled anssi-index.json plus any referenced shard files and compute combined hash."""
+    raw_bytes = json_path.read_bytes()
+    payload = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise CliError(f"Invalid bundled JSON index format in {json_path}")
+
+    hasher = hashlib.sha256()
+    hasher.update(raw_bytes)
+    merged_rows: list[Any] = list(payload.get("chunk_rows") or [])
+
+    for shard_name in payload.get("shards") or []:
+        shard_str = str(shard_name)
+        if not shard_str or "/" in shard_str or "\\" in shard_str or shard_str in (".", ".."):
+            raise CliError(f"Invalid shard filename in {json_path}: {shard_str!r}")
+        shard_path = json_path.parent / shard_str
+        if not shard_path.is_file():
+            raise CliError(f"Missing bundled index shard: {shard_path}")
+        shard_bytes = shard_path.read_bytes()
+        hasher.update(shard_bytes)
+        shard_data = json.loads(shard_bytes.decode("utf-8"))
+        if not isinstance(shard_data, list):
+            raise CliError(f"Invalid shard structure in {shard_path}")
+        merged_rows.extend(shard_data)
+
+    if merged_rows:
+        payload["chunk_rows"] = merged_rows
+    return payload, hasher.hexdigest()
+
+
 def _populate_sqlite_from_json(
     conn: sqlite3.Connection,
     payload: dict[str, Any],
@@ -286,23 +316,62 @@ def _populate_sqlite_from_json(
     )
     guides = payload.get("guides") or []
     if guides:
+        guide_rows = [
+            {
+                "id": g["id"],
+                "nom": g["nom"],
+                "description": g.get("description", ""),
+                "description_html": g.get("description_html", ""),
+                "langue": g["langue"],
+                "date_mise_a_jour": g["date_mise_a_jour"],
+                "thematique": g.get("thematique", ""),
+                "collections_json": g.get("collections_json", "[]"),
+                "besoins_json": g.get("besoins_json", "[]"),
+                "is_tracked": int(g.get("is_tracked", 0)),
+                "url": g["url"],
+                "lien_court": g.get("lien_court", ""),
+            }
+            for g in guides
+        ]
         conn.executemany(
             "INSERT INTO guides (id, nom, description, description_html, langue, "
             "date_mise_a_jour, thematique, collections_json, besoins_json, is_tracked, "
             "url, lien_court) VALUES (:id, :nom, :description, :description_html, "
             ":langue, :date_mise_a_jour, :thematique, :collections_json, :besoins_json, "
             ":is_tracked, :url, :lien_court)",
-            guides,
+            guide_rows,
         )
     documents = payload.get("documents") or []
     if documents:
+        doc_rows = [
+            {
+                "doc_id": d["doc_id"],
+                "guide_id": d["guide_id"],
+                "libelle": d["libelle"],
+                "url": d["url"],
+                "filename": d["filename"],
+                "extension": d["extension"],
+                "status": d["status"],
+                "anssi_ref": d.get("anssi_ref", ""),
+                "doc_version": d.get("doc_version", ""),
+                "page_count": int(d.get("page_count", 0)),
+                "sha256": d.get("sha256", ""),
+                "etag": d.get("etag", ""),
+                "last_modified": d.get("last_modified", ""),
+                "byte_size": int(d.get("byte_size", 0)),
+                "extractor": d.get("extractor", ""),
+                "error": d.get("error", ""),
+                "fetched_at": d.get("fetched_at", ""),
+            }
+            for d in documents
+        ]
         conn.executemany(
             "INSERT INTO documents (doc_id, guide_id, libelle, url, filename, extension, "
             "status, anssi_ref, doc_version, page_count, sha256, etag, last_modified, "
             "byte_size, extractor, error, fetched_at) VALUES (:doc_id, :guide_id, :libelle, "
             ":url, :filename, :extension, :status, :anssi_ref, :doc_version, :page_count, "
             ":sha256, :etag, :last_modified, :byte_size, :extractor, :error, :fetched_at)",
-            documents,
+            doc_rows,
         )
     chunks = payload.get("chunks") or []
     if chunks:
@@ -312,6 +381,28 @@ def _populate_sqlite_from_json(
             ":chunk_index, :page_start, :page_end, :section_heading, :rec_id, :content)",
             chunks,
         )
+    chunk_rows = payload.get("chunk_rows") or []
+    if chunk_rows:
+        expanded_rows = []
+        for row in chunk_rows:
+            doc = documents[int(row[0])]
+            expanded_rows.append(
+                (
+                    doc["doc_id"],
+                    doc["guide_id"],
+                    int(row[1]),
+                    int(row[2]),
+                    int(row[3]),
+                    str(row[4]),
+                    str(row[5]),
+                    str(row[6]),
+                )
+            )
+        conn.executemany(
+            "INSERT INTO chunks (doc_id, guide_id, chunk_index, page_start, page_end, "
+            "section_heading, rec_id, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            expanded_rows,
+        )
     conn.execute("INSERT INTO guides_fts(guides_fts) VALUES('rebuild');")
     conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild');")
     conn.commit()
@@ -319,8 +410,7 @@ def _populate_sqlite_from_json(
 
 def _ensure_bundled_sqlite_db(json_path: Path, *, cache_dir: Path | None) -> Path | None:
     """Build or reuse a local SQLite FTS5 cache from a bundled anssi-index.json."""
-    raw_bytes = json_path.read_bytes()
-    json_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    payload, json_sha256 = _load_bundled_json_bundle(json_path)
     target_dir = cache_dir if cache_dir is not None else Path(tempfile.gettempdir())
     cached_db = target_dir / f"anssi-guides-{json_sha256[:12]}.sqlite"
     if cached_db.is_file():
@@ -329,10 +419,6 @@ def _ensure_bundled_sqlite_db(json_path: Path, *, cache_dir: Path | None) -> Pat
                 return cached_db
         except CliError:
             pass
-
-    payload = json.loads(raw_bytes.decode("utf-8"))
-    if not isinstance(payload, dict):
-        raise CliError(f"Invalid bundled JSON index format in {json_path}")
 
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -361,11 +447,7 @@ def _ensure_bundled_sqlite_db(json_path: Path, *, cache_dir: Path | None) -> Pat
 
 def _open_bundled_memory_db(json_path: Path) -> sqlite3.Connection:
     """Build an in-memory SQLite FTS5 connection from bundled anssi-index.json."""
-    raw_bytes = json_path.read_bytes()
-    json_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-    payload = json.loads(raw_bytes.decode("utf-8"))
-    if not isinstance(payload, dict):
-        raise CliError(f"Invalid bundled JSON index format in {json_path}")
+    payload, json_sha256 = _load_bundled_json_bundle(json_path)
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     _populate_sqlite_from_json(conn, payload, json_sha256)
