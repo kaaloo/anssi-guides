@@ -1,0 +1,93 @@
+name: Publish Gemini Skill Zip
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to build and attach anssi-guides-skill.zip to (e.g. anssi-guides-v0.3.0 or index-latest)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-skill-zip-${{ inputs.release_tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  package-and-upload:
+    name: Build and attach Gemini skill zip
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.release.tag_name != 'index-latest' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      INDEX_RELEASE_TAG: index-latest
+    steps:
+      - name: Resolve target release tag and git ref
+        id: target
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$EVENT_TAG}"
+          if [[ ! "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$tag" = "index-latest" ]; then
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=refs/tags/$tag" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+          persist-credentials: false
+
+      - name: Set up uv and Python 3.14
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          python-version: "3.14"
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Download and verify rolling ANSSI index (index-latest)
+        run: |
+          set -euo pipefail
+          mkdir -p build/index
+          gh release download "$INDEX_RELEASE_TAG" \
+            --pattern "anssi-index.sqlite.gz" \
+            --pattern "SHA256SUMS" \
+            --dir build/index \
+            --clobber
+          (cd build/index && grep '  anssi-index\.sqlite\.gz$' SHA256SUMS | sha256sum -c -)
+
+      - name: Build and validate Gemini offline skill zip
+        run: |
+          set -euo pipefail
+          uv run python -m anssi_guides.skill_package \
+            --db build/index/anssi-index.sqlite.gz \
+            --output build/skill/anssi-guides-skill.zip \
+            --sha256-output build/skill/anssi-guides-skill.zip.sha256
+          (cd build/skill && sha256sum -c anssi-guides-skill.zip.sha256)
+
+      - name: Upload Gemini skill zip to release
+        env:
+          TARGET_TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TARGET_TAG" \
+            build/skill/anssi-guides-skill.zip \
+            build/skill/anssi-guides-skill.zip.sha256 \
+            --clobber

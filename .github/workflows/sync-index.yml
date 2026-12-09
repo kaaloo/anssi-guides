@@ -113,6 +113,16 @@ jobs:
               --body-file build/index/tracked-changes.md
           fi
 
+      - name: Build and validate Gemini offline skill zip
+        run: |
+          set -euo pipefail
+          uv run python -m anssi_guides.skill_package \
+            --db build/index/anssi-index.sqlite \
+            --output build/index/anssi-guides-skill.zip \
+            --sha256-output build/index/anssi-guides-skill.zip.sha256
+          cat build/index/anssi-guides-skill.zip.sha256 >> build/index/SHA256SUMS
+          (cd build/index && sha256sum -c SHA256SUMS)
+
       - name: Publish rolling index release (index-latest)
         run: |
           set -euo pipefail
@@ -121,6 +131,8 @@ jobs:
               build/index/anssi-index.sqlite.gz \
               build/index/manifest.json \
               build/index/SHA256SUMS \
+              build/index/anssi-guides-skill.zip \
+              build/index/anssi-guides-skill.zip.sha256 \
               --clobber
             gh release edit "$RELEASE_TAG" \
               --title "ANSSI Guides Index (rolling)" \
@@ -131,6 +143,8 @@ jobs:
               build/index/anssi-index.sqlite.gz \
               build/index/manifest.json \
               build/index/SHA256SUMS \
+              build/index/anssi-guides-skill.zip \
+              build/index/anssi-guides-skill.zip.sha256 \
               --target "$GITHUB_SHA" \
               --title "ANSSI Guides Index (rolling)" \
               --notes-file build/index/release-notes.md \

@@ -9,10 +9,10 @@ agent harness can execute it directly with ``python3`` without a virtualenv.
 from __future__ import annotations
 
 import argparse
-import gzip
+import gzip  # online-only
 import hashlib
-import html
-import io
+import html  # online-only
+import io  # online-only
 import json
 import os
 import re
@@ -20,14 +20,14 @@ import sqlite3
 import sys
 import tempfile
 import unicodedata
-import urllib.error
-import urllib.request
+import urllib.error  # online-only
+import urllib.request  # online-only
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from html.parser import HTMLParser
+from html.parser import HTMLParser  # online-only
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse  # online-only
 
 __version__ = "0.2.0"  # x-release-please-version
 
@@ -45,8 +45,11 @@ ENV_DB_PATH = "ANSSI_GUIDES_DB_PATH"
 
 INDEX_SQLITE_FILENAME = "anssi-index.sqlite"
 INDEX_GZIP_FILENAME = "anssi-index.sqlite.gz"
+INDEX_JSON_FILENAME = "anssi-index.json"
 MANIFEST_FILENAME = "manifest.json"
 CHECKSUMS_FILENAME = "SHA256SUMS"
+
+OFFLINE_BUNDLE = False
 
 DEFAULT_CACHE_TTL_HOURS = 168  # 7 days (matches weekly index sync)
 DEFAULT_HTTP_TIMEOUT_SECONDS = 30.0
@@ -66,54 +69,95 @@ NEED_REVERSE_MAP: dict[str, str] = {label.lower(): code for code, label in NEED_
 _WHITESPACE_RE = re.compile(r"[ \t\f\v]+")
 _NEWLINES_RE = re.compile(r"\n{3,}")
 _FTS_TOKEN_RE = re.compile(r"\w+", flags=re.UNICODE)
-_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+_INDEX_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS guides (
+    id TEXT PRIMARY KEY,
+    nom TEXT NOT NULL,
+    description TEXT NOT NULL,
+    description_html TEXT NOT NULL,
+    langue TEXT NOT NULL,
+    date_mise_a_jour TEXT NOT NULL,
+    thematique TEXT NOT NULL,
+    collections_json TEXT NOT NULL,
+    besoins_json TEXT NOT NULL,
+    is_tracked INTEGER NOT NULL DEFAULT 0,
+    url TEXT NOT NULL,
+    lien_court TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS documents (
+    doc_id TEXT PRIMARY KEY,
+    guide_id TEXT NOT NULL REFERENCES guides(id) ON DELETE CASCADE,
+    libelle TEXT NOT NULL,
+    url TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    extension TEXT NOT NULL,
+    status TEXT NOT NULL,
+    anssi_ref TEXT NOT NULL DEFAULT '',
+    doc_version TEXT NOT NULL DEFAULT '',
+    page_count INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT '',
+    etag TEXT NOT NULL DEFAULT '',
+    last_modified TEXT NOT NULL DEFAULT '',
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    extractor TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    guide_id TEXT NOT NULL REFERENCES guides(id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL,
+    page_start INTEGER NOT NULL,
+    page_end INTEGER NOT NULL,
+    section_heading TEXT NOT NULL DEFAULT '',
+    rec_id TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_guides_date ON guides(date_mise_a_jour DESC, nom ASC);
+CREATE INDEX IF NOT EXISTS idx_guides_tracked ON guides(is_tracked);
+CREATE INDEX IF NOT EXISTS idx_documents_guide_id ON documents(guide_id);
+CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url);
+CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status);
+CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id, chunk_index);
+CREATE INDEX IF NOT EXISTS idx_chunks_guide_id ON chunks(guide_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_rec_id ON chunks(rec_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS guides_fts USING fts5(
+    id UNINDEXED,
+    nom,
+    description,
+    thematique,
+    collections_json,
+    besoins_json,
+    content='guides',
+    content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    guide_id UNINDEXED,
+    section_heading,
+    rec_id,
+    content,
+    content='chunks',
+    content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+"""
 
 
 class CliError(RuntimeError):
     """User-facing CLI error printed cleanly to stderr without a traceback."""
-
-
-class _HtmlTextExtractor(HTMLParser):
-    """Minimal stdlib HTML-to-plain-text converter preserving paragraph breaks."""
-
-    _BLOCK_TAGS = frozenset({"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "tr"})
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self._parts: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "li":
-            self._parts.append("\n- ")
-        elif tag in self._BLOCK_TAGS:
-            self._parts.append("\n")
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in self._BLOCK_TAGS:
-            self._parts.append("\n")
-
-    def handle_data(self, data: str) -> None:
-        self._parts.append(data)
-
-    def get_text(self) -> str:
-        raw = "".join(self._parts)
-        lines = [_WHITESPACE_RE.sub(" ", line).strip() for line in raw.splitlines()]
-        return _NEWLINES_RE.sub("\n\n", "\n".join(lines)).strip()
-
-
-def _html_to_text(value: str) -> str:
-    if not value:
-        return ""
-    parser = _HtmlTextExtractor()
-    parser.feed(value)
-    parser.close()
-    return parser.get_text()
-
-
-def _clean_inline(value: str) -> str:
-    return _WHITESPACE_RE.sub(
-        " ", html.unescape(value).replace("\r", " ").replace("\n", " ")
-    ).strip()
 
 
 def resolve_index_repo() -> str:
@@ -162,38 +206,9 @@ def _load_canonical_id_set(filename: str) -> set[str]:
     return {str(item) for item in raw} if isinstance(raw, list) else set()
 
 
-def _validate_https_url(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise CliError(f"Refusing non-HTTPS URL: {url!r}")
-    return url
-
-
-def _http_get_bytes(url: str, *, timeout: float = DEFAULT_HTTP_TIMEOUT_SECONDS) -> bytes:
-    """Download bytes over HTTPS using stdlib urllib."""
-    safe_url = _validate_https_url(url)
-    req = urllib.request.Request(safe_url, headers={"User-Agent": USER_AGENT})  # noqa: S310
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-            final_url = resp.geturl()
-            _validate_https_url(final_url)
-            return bytes(resp.read())
-    except urllib.error.HTTPError as exc:
-        raise CliError(f"HTTP {exc.code} fetching {safe_url}") from exc
-    except urllib.error.URLError as exc:
-        raise CliError(f"Network error fetching {safe_url}: {exc.reason}") from exc
-    except (TimeoutError, OSError) as exc:
-        raise CliError(f"Network read error fetching {safe_url}: {exc}") from exc
-
-
-def _release_asset_url(asset_name: str, *, repo: str | None = None, tag: str | None = None) -> str:
-    slug = (repo or resolve_index_repo()).strip()
-    if not _REPO_SLUG_RE.match(slug):
-        raise CliError(f"Invalid GitHub repository slug: {slug!r}")
-    rel_tag = (tag or resolve_release_tag()).strip()
-    if not rel_tag or "/" in rel_tag or ".." in rel_tag:
-        raise CliError(f"Invalid GitHub release tag: {rel_tag!r}")
-    return f"https://github.com/{slug}/releases/download/{rel_tag}/{asset_name}"
+def _locate_bundled_json_index() -> Path | None:
+    """Locate a bundled offline JSON index next to the script or in data/."""
+    return _locate_data_file(INDEX_JSON_FILENAME)
 
 
 def _parse_sha256sums(raw_text: str) -> dict[str, str]:
@@ -251,6 +266,301 @@ def _verify_sqlite_file(db_path: Path) -> dict[str, str]:
         raise CliError(f"Invalid SQLite index database: {exc}") from exc
     finally:
         conn.close()
+
+
+def _populate_sqlite_from_json(
+    conn: sqlite3.Connection,
+    payload: dict[str, Any],
+    json_sha256: str,
+) -> None:
+    """Populate a SQLite FTS5 index database from an exported anssi-index.json payload."""
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = MEMORY;")
+    conn.execute("PRAGMA synchronous = OFF;")
+    conn.executescript(_INDEX_SCHEMA_SQL)
+    meta = {str(k): str(v) for k, v in (payload.get("meta") or {}).items()}
+    meta["bundled_json_sha256"] = json_sha256
+    conn.executemany(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+        list(meta.items()),
+    )
+    guides = payload.get("guides") or []
+    if guides:
+        conn.executemany(
+            "INSERT INTO guides (id, nom, description, description_html, langue, "
+            "date_mise_a_jour, thematique, collections_json, besoins_json, is_tracked, "
+            "url, lien_court) VALUES (:id, :nom, :description, :description_html, "
+            ":langue, :date_mise_a_jour, :thematique, :collections_json, :besoins_json, "
+            ":is_tracked, :url, :lien_court)",
+            guides,
+        )
+    documents = payload.get("documents") or []
+    if documents:
+        conn.executemany(
+            "INSERT INTO documents (doc_id, guide_id, libelle, url, filename, extension, "
+            "status, anssi_ref, doc_version, page_count, sha256, etag, last_modified, "
+            "byte_size, extractor, error, fetched_at) VALUES (:doc_id, :guide_id, :libelle, "
+            ":url, :filename, :extension, :status, :anssi_ref, :doc_version, :page_count, "
+            ":sha256, :etag, :last_modified, :byte_size, :extractor, :error, :fetched_at)",
+            documents,
+        )
+    chunks = payload.get("chunks") or []
+    if chunks:
+        conn.executemany(
+            "INSERT INTO chunks (id, doc_id, guide_id, chunk_index, page_start, page_end, "
+            "section_heading, rec_id, content) VALUES (:id, :doc_id, :guide_id, "
+            ":chunk_index, :page_start, :page_end, :section_heading, :rec_id, :content)",
+            chunks,
+        )
+    conn.execute("INSERT INTO guides_fts(guides_fts) VALUES('rebuild');")
+    conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild');")
+    conn.commit()
+
+
+def _ensure_bundled_sqlite_db(json_path: Path, *, cache_dir: Path | None) -> Path | None:
+    """Build or reuse a local SQLite FTS5 cache from a bundled anssi-index.json."""
+    raw_bytes = json_path.read_bytes()
+    json_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    target_dir = cache_dir if cache_dir is not None else Path(tempfile.gettempdir())
+    cached_db = target_dir / f"anssi-guides-{json_sha256[:12]}.sqlite"
+    if cached_db.is_file():
+        try:
+            if _verify_sqlite_file(cached_db).get("bundled_json_sha256") == json_sha256:
+                return cached_db
+        except CliError:
+            pass
+
+    payload = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise CliError(f"Invalid bundled JSON index format in {json_path}")
+
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".anssi-bundled-", suffix=".sqlite", dir=target_dir)
+        os.close(fd)
+    except OSError:
+        return None
+
+    tmp_db = Path(tmp_name)
+    try:
+        conn = sqlite3.connect(str(tmp_db))
+        try:
+            _populate_sqlite_from_json(conn, payload, json_sha256)
+        finally:
+            conn.close()
+        _verify_sqlite_file(tmp_db)
+        tmp_db.replace(cached_db)
+        return cached_db
+    except OSError:
+        tmp_db.unlink(missing_ok=True)
+        return None
+    except Exception:
+        tmp_db.unlink(missing_ok=True)
+        raise
+
+
+def _open_bundled_memory_db(json_path: Path) -> sqlite3.Connection:
+    """Build an in-memory SQLite FTS5 connection from bundled anssi-index.json."""
+    raw_bytes = json_path.read_bytes()
+    json_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    payload = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise CliError(f"Invalid bundled JSON index format in {json_path}")
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    _populate_sqlite_from_json(conn, payload, json_sha256)
+    return conn
+
+
+def _resolve_index_db(
+    *,
+    explicit_db: Path | None,
+    cache_dir: Path | None,
+    offline: bool,
+) -> Path | None:
+    """Resolve an existing, freshly cached, or bundled JSON SQLite index path."""
+    if explicit_db is not None:
+        if not explicit_db.is_file():
+            raise CliError(f"SQLite index not found at {explicit_db}")
+        return explicit_db
+
+    env_db = os.environ.get(ENV_DB_PATH, "").strip()
+    if env_db:
+        path = Path(env_db).expanduser()
+        if not path.is_file():
+            raise CliError(f"{ENV_DB_PATH} points to missing file: {path}")
+        return path
+
+    if not OFFLINE_BUNDLE:
+        target_dir = cache_dir or resolve_cache_dir()
+        db_path = target_dir / INDEX_SQLITE_FILENAME
+        manifest_path = target_dir / MANIFEST_FILENAME
+
+        if offline:
+            if db_path.is_file():
+                return db_path
+        else:
+            if not db_path.is_file() or _is_cache_stale(manifest_path):
+                try:
+                    refresh_index(cache_dir=target_dir)
+                except CliError as exc:
+                    if db_path.is_file():
+                        print(
+                            f"Warning: index refresh failed ({exc}); using cached index",
+                            file=sys.stderr,
+                        )
+                        return db_path
+                    # Fall through to bundled JSON index if available
+            if db_path.is_file():
+                return db_path
+
+    bundled_json = _locate_bundled_json_index()
+    if bundled_json is not None:
+        return _ensure_bundled_sqlite_db(bundled_json, cache_dir=cache_dir)
+
+    return None
+
+
+def build_fts_query(raw_query: str) -> str:
+    """Convert arbitrary user text into a safe SQLite FTS5 MATCH expression."""
+    tokens = _FTS_TOKEN_RE.findall(unicodedata.normalize("NFC", raw_query))
+    if not tokens:
+        raise CliError("Search query must contain at least one alphanumeric token.")
+    return " ".join(f'"{tok}"' for tok in tokens)
+
+
+def _normalize_need_filter(need: str | None) -> str | None:
+    if not need:
+        return None
+    key = need.strip().lower()
+    return NEED_REVERSE_MAP.get(key, need.strip().upper())
+
+
+def _fold_accents(value: str) -> str:
+    decomposed = unicodedata.normalize("NFD", value.casefold())
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _open_readonly_db(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(_sqlite_ro_uri(db_path), uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _parse_json_list(raw: str) -> list[str]:
+    try:
+        parsed = json.loads(raw)
+        return [str(x) for x in parsed] if isinstance(parsed, list) else []
+    except json.JSONDecodeError:
+        return []
+
+
+def _matches_guide_filters(
+    *,
+    collections: list[str],
+    besoins: list[str],
+    thematique: str,
+    is_tracked: bool,
+    collection_filter: str | None,
+    need_filter: str | None,
+    theme_filter: str | None,
+    tracked_only: bool,
+    exclude_tracked: bool,
+) -> bool:
+    if tracked_only and not is_tracked:
+        return False
+    if exclude_tracked and is_tracked:
+        return False
+    if collection_filter:
+        needle = _fold_accents(collection_filter)
+        if not any(needle in _fold_accents(item) for item in collections):
+            return False
+    if need_filter:
+        norm_need = _normalize_need_filter(need_filter)
+        if norm_need and norm_need not in besoins:
+            return False
+    return not (theme_filter and _fold_accents(theme_filter) not in _fold_accents(thematique))
+
+
+# --- BEGIN ONLINE-ONLY ---
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+class _HtmlTextExtractor(HTMLParser):
+    """Minimal stdlib HTML-to-plain-text converter preserving paragraph breaks."""
+
+    _BLOCK_TAGS = frozenset({"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "tr"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "li":
+            self._parts.append("\n- ")
+        elif tag in self._BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        self._parts.append(data)
+
+    def get_text(self) -> str:
+        raw = "".join(self._parts)
+        lines = [_WHITESPACE_RE.sub(" ", line).strip() for line in raw.splitlines()]
+        return _NEWLINES_RE.sub("\n\n", "\n".join(lines)).strip()
+
+
+def _html_to_text(value: str) -> str:
+    if not value:
+        return ""
+    parser = _HtmlTextExtractor()
+    parser.feed(value)
+    parser.close()
+    return parser.get_text()
+
+
+def _clean_inline(value: str) -> str:
+    return _WHITESPACE_RE.sub(
+        " ", html.unescape(value).replace("\r", " ").replace("\n", " ")
+    ).strip()
+
+
+def _validate_https_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise CliError(f"Refusing non-HTTPS URL: {url!r}")
+    return url
+
+
+def _http_get_bytes(url: str, *, timeout: float = DEFAULT_HTTP_TIMEOUT_SECONDS) -> bytes:
+    """Download bytes over HTTPS using stdlib urllib."""
+    safe_url = _validate_https_url(url)
+    req = urllib.request.Request(safe_url, headers={"User-Agent": USER_AGENT})  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            final_url = resp.geturl()
+            _validate_https_url(final_url)
+            return bytes(resp.read())
+    except urllib.error.HTTPError as exc:
+        raise CliError(f"HTTP {exc.code} fetching {safe_url}") from exc
+    except urllib.error.URLError as exc:
+        raise CliError(f"Network error fetching {safe_url}: {exc.reason}") from exc
+    except (TimeoutError, OSError) as exc:
+        raise CliError(f"Network read error fetching {safe_url}: {exc}") from exc
+
+
+def _release_asset_url(asset_name: str, *, repo: str | None = None, tag: str | None = None) -> str:
+    slug = (repo or resolve_index_repo()).strip()
+    if not _REPO_SLUG_RE.match(slug):
+        raise CliError(f"Invalid GitHub repository slug: {slug!r}")
+    rel_tag = (tag or resolve_release_tag()).strip()
+    if not rel_tag or "/" in rel_tag or ".." in rel_tag:
+        raise CliError(f"Invalid GitHub release tag: {rel_tag!r}")
+    return f"https://github.com/{slug}/releases/download/{rel_tag}/{asset_name}"
 
 
 def refresh_index(
@@ -368,105 +678,6 @@ def refresh_index(
     }
 
 
-def _resolve_index_db(
-    *,
-    explicit_db: Path | None,
-    cache_dir: Path | None,
-    offline: bool,
-) -> Path | None:
-    """Resolve an existing or freshly cached SQLite index path."""
-    if explicit_db is not None:
-        if not explicit_db.is_file():
-            raise CliError(f"SQLite index not found at {explicit_db}")
-        return explicit_db
-
-    env_db = os.environ.get(ENV_DB_PATH, "").strip()
-    if env_db:
-        path = Path(env_db).expanduser()
-        if not path.is_file():
-            raise CliError(f"{ENV_DB_PATH} points to missing file: {path}")
-        return path
-
-    target_dir = cache_dir or resolve_cache_dir()
-    db_path = target_dir / INDEX_SQLITE_FILENAME
-    manifest_path = target_dir / MANIFEST_FILENAME
-
-    if offline:
-        return db_path if db_path.is_file() else None
-
-    if not db_path.is_file() or _is_cache_stale(manifest_path):
-        try:
-            refresh_index(cache_dir=target_dir)
-        except CliError as exc:
-            if db_path.is_file():
-                print(f"Warning: index refresh failed ({exc}); using cached index", file=sys.stderr)
-                return db_path
-            return None
-
-    return db_path if db_path.is_file() else None
-
-
-def build_fts_query(raw_query: str) -> str:
-    """Convert arbitrary user text into a safe SQLite FTS5 MATCH expression."""
-    tokens = _FTS_TOKEN_RE.findall(unicodedata.normalize("NFC", raw_query))
-    if not tokens:
-        raise CliError("Search query must contain at least one alphanumeric token.")
-    return " ".join(f'"{tok}"' for tok in tokens)
-
-
-def _normalize_need_filter(need: str | None) -> str | None:
-    if not need:
-        return None
-    key = need.strip().lower()
-    return NEED_REVERSE_MAP.get(key, need.strip().upper())
-
-
-def _fold_accents(value: str) -> str:
-    decomposed = unicodedata.normalize("NFD", value.casefold())
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-
-
-def _open_readonly_db(db_path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(_sqlite_ro_uri(db_path), uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def _parse_json_list(raw: str) -> list[str]:
-    try:
-        parsed = json.loads(raw)
-        return [str(x) for x in parsed] if isinstance(parsed, list) else []
-    except json.JSONDecodeError:
-        return []
-
-
-def _matches_guide_filters(
-    *,
-    collections: list[str],
-    besoins: list[str],
-    thematique: str,
-    is_tracked: bool,
-    collection_filter: str | None,
-    need_filter: str | None,
-    theme_filter: str | None,
-    tracked_only: bool,
-    exclude_tracked: bool,
-) -> bool:
-    if tracked_only and not is_tracked:
-        return False
-    if exclude_tracked and is_tracked:
-        return False
-    if collection_filter:
-        needle = _fold_accents(collection_filter)
-        if not any(needle in _fold_accents(item) for item in collections):
-            return False
-    if need_filter:
-        norm_need = _normalize_need_filter(need_filter)
-        if norm_need and norm_need not in besoins:
-            return False
-    return not (theme_filter and _fold_accents(theme_filter) not in _fold_accents(thematique))
-
-
 def _fetch_live_guides(api_url: str | None = None) -> list[dict[str, Any]]:
     """Fetch and filter guides directly from the live MesServicesCyber API."""
     url = api_url or resolve_api_url()
@@ -528,8 +739,99 @@ def _fetch_live_guides(api_url: str | None = None) -> list[dict[str, Any]]:
     return guides
 
 
+def _query_search_live(
+    *,
+    query: str,
+    guide_id: str | None,
+    collection: str | None,
+    need: str | None,
+    theme: str | None,
+    tracked_only: bool,
+    exclude_tracked: bool,
+    limit: int,
+) -> dict[str, Any]:
+    tokens = _FTS_TOKEN_RE.findall(_fold_accents(query))
+    if not tokens:
+        raise CliError("Search query must contain at least one alphanumeric token.")
+    guides = _fetch_live_guides()
+    matches: list[dict[str, Any]] = []
+    for guide in guides:
+        if guide_id and guide["id"] != guide_id:
+            continue
+        if not _matches_guide_filters(
+            collections=guide["collections"],
+            besoins=guide["besoins"],
+            thematique=guide["thematique"],
+            is_tracked=guide["is_tracked"],
+            collection_filter=collection,
+            need_filter=need,
+            theme_filter=theme,
+            tracked_only=tracked_only,
+            exclude_tracked=exclude_tracked,
+        ):
+            continue
+        haystack = _fold_accents(
+            " ".join(
+                [
+                    guide["id"],
+                    guide["nom"],
+                    guide["description"],
+                    guide["thematique"],
+                    *guide["collections"],
+                    *guide["besoins"],
+                ]
+            )
+        )
+        if all(tok in haystack for tok in tokens):
+            matches.append(
+                {
+                    "id": guide["id"],
+                    "nom": guide["nom"],
+                    "langue": guide["langue"],
+                    "date_mise_a_jour": guide["date_mise_a_jour"][:10],
+                    "thematique": guide["thematique"],
+                    "collections": guide["collections"],
+                    "besoins": guide["besoins"],
+                    "is_tracked": guide["is_tracked"],
+                    "url": guide["url"],
+                }
+            )
+            if len(matches) >= limit:
+                break
+    return {
+        "source": "live_api",
+        "built_at": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "query": query,
+        "guides": matches,
+        "passages": [],
+    }
+
+
+def _cmd_refresh(args: argparse.Namespace) -> int:
+    info = refresh_index(
+        cache_dir=args.cache_dir,
+        repo=args.repo,
+        tag=args.tag,
+        force=args.force,
+    )
+    if args.json:
+        print(json.dumps(info, indent=2, ensure_ascii=False))
+        return 0
+    manifest = info["manifest"]
+    counts = manifest.get("counts", {})
+    print(
+        f"Index {info['status']}: {info['db_path']} "
+        f"(built_at={manifest.get('built_at', 'unknown')}, "
+        f"guides={counts.get('guides', '?')}, chunks={counts.get('chunks', '?')})"
+    )
+    return 0
+
+
+# --- END ONLINE-ONLY ---
+
+
 def _query_search_index(
-    db_path: Path,
+    db_path: Path | sqlite3.Connection,
     *,
     query: str,
     guide_id: str | None,
@@ -544,7 +846,8 @@ def _query_search_index(
     fts_expr = build_fts_query(query)
     norm_rec = re.sub(r"\s+", "", rec_id).upper() if rec_id else None
 
-    conn = _open_readonly_db(db_path)
+    own_conn = not isinstance(db_path, sqlite3.Connection)
+    conn = _open_readonly_db(db_path) if isinstance(db_path, Path) else db_path
     try:
         meta = {str(k): str(v) for k, v in conn.execute("SELECT key, value FROM meta").fetchall()}
 
@@ -708,75 +1011,8 @@ def _query_search_index(
             "passages": passages,
         }
     finally:
-        conn.close()
-
-
-def _query_search_live(
-    *,
-    query: str,
-    guide_id: str | None,
-    collection: str | None,
-    need: str | None,
-    theme: str | None,
-    tracked_only: bool,
-    exclude_tracked: bool,
-    limit: int,
-) -> dict[str, Any]:
-    tokens = _FTS_TOKEN_RE.findall(_fold_accents(query))
-    if not tokens:
-        raise CliError("Search query must contain at least one alphanumeric token.")
-    guides = _fetch_live_guides()
-    matches: list[dict[str, Any]] = []
-    for guide in guides:
-        if guide_id and guide["id"] != guide_id:
-            continue
-        if not _matches_guide_filters(
-            collections=guide["collections"],
-            besoins=guide["besoins"],
-            thematique=guide["thematique"],
-            is_tracked=guide["is_tracked"],
-            collection_filter=collection,
-            need_filter=need,
-            theme_filter=theme,
-            tracked_only=tracked_only,
-            exclude_tracked=exclude_tracked,
-        ):
-            continue
-        haystack = _fold_accents(
-            " ".join(
-                [
-                    guide["id"],
-                    guide["nom"],
-                    guide["description"],
-                    guide["thematique"],
-                    *guide["collections"],
-                    *guide["besoins"],
-                ]
-            )
-        )
-        if all(tok in haystack for tok in tokens):
-            matches.append(
-                {
-                    "id": guide["id"],
-                    "nom": guide["nom"],
-                    "langue": guide["langue"],
-                    "date_mise_a_jour": guide["date_mise_a_jour"][:10],
-                    "thematique": guide["thematique"],
-                    "collections": guide["collections"],
-                    "besoins": guide["besoins"],
-                    "is_tracked": guide["is_tracked"],
-                    "url": guide["url"],
-                }
-            )
-            if len(matches) >= limit:
-                break
-    return {
-        "source": "live_api",
-        "built_at": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-        "query": query,
-        "guides": matches,
-        "passages": [],
-    }
+        if own_conn:
+            conn.close()
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
@@ -789,6 +1025,10 @@ def _cmd_search(args: argparse.Namespace) -> int:
         raise CliError("Please provide a search query.")
 
     if args.live:
+        if OFFLINE_BUNDLE:
+            raise CliError(
+                f"Offline skill bundle: --live is disabled (using bundled {INDEX_JSON_FILENAME})."
+            )
         if args.rec:
             raise CliError(
                 "Cannot use --rec with --live (recommendation search requires the SQLite index)."
@@ -822,7 +1062,24 @@ def _cmd_search(args: argparse.Namespace) -> int:
                 exclude_tracked=args.exclude_tracked,
                 limit=args.limit,
             )
-        elif not args.offline:
+        elif (bundled_json := _locate_bundled_json_index()) is not None:
+            mem_conn = _open_bundled_memory_db(bundled_json)
+            try:
+                result = _query_search_index(
+                    mem_conn,
+                    query=query,
+                    guide_id=args.guide,
+                    rec_id=args.rec,
+                    collection=args.collection,
+                    need=args.need,
+                    theme=args.theme,
+                    tracked_only=args.tracked_only,
+                    exclude_tracked=args.exclude_tracked,
+                    limit=args.limit,
+                )
+            finally:
+                mem_conn.close()
+        elif not args.offline and not OFFLINE_BUNDLE:
             if args.rec:
                 raise CliError(
                     "SQLite index is unavailable and --rec cannot be evaluated via live API "
@@ -910,10 +1167,15 @@ def _cmd_list(args: argparse.Namespace) -> int:
     if args.limit < 0:
         raise CliError("--limit must be >= 0")
     guides: list[dict[str, Any]] = []
+    raw_guides: list[dict[str, Any]] = []
     source = "sqlite_fts5"
     built_at = ""
 
     if args.live:
+        if OFFLINE_BUNDLE:
+            raise CliError(
+                f"Offline skill bundle: --live is disabled (using bundled {INDEX_JSON_FILENAME})."
+            )
         source = "live_api"
         built_at = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
         raw_guides = _fetch_live_guides()
@@ -923,15 +1185,20 @@ def _cmd_list(args: argparse.Namespace) -> int:
             cache_dir=args.cache_dir,
             offline=args.offline,
         )
+        conn: sqlite3.Connection | None = None
         if db_path is not None:
             conn = _open_readonly_db(db_path)
+        elif (bundled_json := _locate_bundled_json_index()) is not None:
+            conn = _open_bundled_memory_db(bundled_json)
+
+        if conn is not None:
             try:
                 meta = {
                     str(k): str(v)
                     for k, v in conn.execute("SELECT key, value FROM meta").fetchall()
                 }
                 built_at = meta.get("built_at", "")
-                raw_guides: list[dict[str, Any]] = []
+                raw_guides = []
                 for row in conn.execute(
                     "SELECT id, nom, langue, date_mise_a_jour, thematique, "
                     "collections_json, besoins_json, is_tracked, url "
@@ -952,7 +1219,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
                     )
             finally:
                 conn.close()
-        elif not args.offline:
+        elif not args.offline and not OFFLINE_BUNDLE:
             source = "live_api"
             built_at = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
             raw_guides = _fetch_live_guides()
@@ -1013,6 +1280,10 @@ def _cmd_show(args: argparse.Namespace) -> int:
     source = "sqlite_fts5"
 
     if args.live:
+        if OFFLINE_BUNDLE:
+            raise CliError(
+                f"Offline skill bundle: --live is disabled (using bundled {INDEX_JSON_FILENAME})."
+            )
         source = "live_api"
         for g in _fetch_live_guides():
             if g["id"] == guide_id:
@@ -1024,8 +1295,13 @@ def _cmd_show(args: argparse.Namespace) -> int:
             cache_dir=args.cache_dir,
             offline=args.offline,
         )
+        conn: sqlite3.Connection | None = None
         if db_path is not None:
             conn = _open_readonly_db(db_path)
+        elif (bundled_json := _locate_bundled_json_index()) is not None:
+            conn = _open_bundled_memory_db(bundled_json)
+
+        if conn is not None:
             try:
                 row = conn.execute("SELECT * FROM guides WHERE id = ?", (guide_id,)).fetchone()
                 if row is not None:
@@ -1072,7 +1348,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
                     }
             finally:
                 conn.close()
-        elif not args.offline:
+        elif not args.offline and not OFFLINE_BUNDLE:
             source = "live_api"
             for g in _fetch_live_guides():
                 if g["id"] == guide_id:
@@ -1163,7 +1439,13 @@ def _cmd_read(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         offline=args.offline,
     )
-    if db_path is None:
+    conn: sqlite3.Connection | None = None
+    if db_path is not None:
+        conn = _open_readonly_db(db_path)
+    elif (bundled_json := _locate_bundled_json_index()) is not None:
+        conn = _open_bundled_memory_db(bundled_json)
+
+    if conn is None:
         raise CliError(
             "No local SQLite index available. Run `anssi-guides refresh` or pass `--db <path>`."
         )
@@ -1176,7 +1458,6 @@ def _cmd_read(args: argparse.Namespace) -> int:
             raise CliError("--page must be >= 1")
         page_range = (args.page, args.page)
 
-    conn = _open_readonly_db(db_path)
     try:
         guide = conn.execute(
             "SELECT id, nom, is_tracked, date_mise_a_jour, url FROM guides WHERE id = ?",
@@ -1296,41 +1577,32 @@ def _cmd_read(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_refresh(args: argparse.Namespace) -> int:
-    info = refresh_index(
-        cache_dir=args.cache_dir,
-        repo=args.repo,
-        tag=args.tag,
-        force=args.force,
-    )
-    if args.json:
-        print(json.dumps(info, indent=2, ensure_ascii=False))
-        return 0
-    manifest = info["manifest"]
-    counts = manifest.get("counts", {})
-    print(
-        f"Index {info['status']}: {info['db_path']} "
-        f"(built_at={manifest.get('built_at', 'unknown')}, "
-        f"guides={counts.get('guides', '?')}, chunks={counts.get('chunks', '?')})"
-    )
-    return 0
-
-
 def _cmd_status(args: argparse.Namespace) -> int:
     cache_dir = args.cache_dir or resolve_cache_dir()
     env_db = os.environ.get(ENV_DB_PATH, "").strip()
     override_db = args.db or (Path(env_db).expanduser() if env_db else None)
     db_path = override_db if override_db is not None else (cache_dir / INDEX_SQLITE_FILENAME)
     manifest_path = cache_dir / MANIFEST_FILENAME
+    bundled_json = _locate_bundled_json_index()
 
     exists = db_path.is_file()
     meta: dict[str, str] = {}
     if exists:
         meta = _verify_sqlite_file(db_path)
+    elif bundled_json is not None:
+        raw_payload = json.loads(bundled_json.read_text(encoding="utf-8"))
+        if isinstance(raw_payload, dict):
+            meta = {str(k): str(v) for k, v in (raw_payload.get("meta") or {}).items()}
 
-    stale = _is_cache_stale(manifest_path) if override_db is None else False
+    stale = (
+        False
+        if (override_db is not None or (OFFLINE_BUNDLE and bundled_json is not None))
+        else _is_cache_stale(manifest_path)
+    )
     info = {
         "version": __version__,
+        "offline_bundle": OFFLINE_BUNDLE,
+        "bundled_json": str(bundled_json) if bundled_json is not None else None,
         "index_repo": resolve_index_repo(),
         "release_tag": resolve_release_tag(),
         "api_url": resolve_api_url(),
@@ -1345,9 +1617,14 @@ def _cmd_status(args: argparse.Namespace) -> int:
         return 0
 
     print(f"anssi-guides {__version__}")
-    print(f"Repository : {info['index_repo']} (tag: {info['release_tag']})")
+    if OFFLINE_BUNDLE:
+        print("Mode       : offline skill bundle")
+    else:
+        print(f"Repository : {info['index_repo']} (tag: {info['release_tag']})")
+    if bundled_json is not None:
+        print(f"Bundled    : {bundled_json}")
     print(f"Cache DB   : {db_path} ({'present' if exists else 'missing'})")
-    if exists:
+    if meta:
         print(
             f"Index      : schema v{meta.get('schema_version', '?')}, "
             f"built_at={meta.get('built_at', '?')}, "
@@ -1356,7 +1633,12 @@ def _cmd_status(args: argparse.Namespace) -> int:
             f"chunks={meta.get('chunk_count', '?')}"
         )
         if override_db is None:
-            print(f"Freshness  : {'stale (>7d)' if stale else 'fresh'}")
+            freshness = (
+                "bundled offline snapshot"
+                if (OFFLINE_BUNDLE or (not exists and bundled_json is not None))
+                else ("stale (>7d)" if stale else "fresh")
+            )
+            print(f"Freshness  : {freshness}")
     return 0
 
 
