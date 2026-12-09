@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "anssi-guides"
-version = "0.2.0"
+version = "0.3.0"
 description = "SQLite FTS5 full-text index, stdlib CLI, and portable AI Agent Skill for ANSSI cybersecurity guides."
 readme = "README.md"
 license = "Apache-2.0"

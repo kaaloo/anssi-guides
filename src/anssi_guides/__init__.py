@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from anssi_guides._query_loader import load_query_cli, resolve_data_file
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 _query_cli = load_query_cli()
 
