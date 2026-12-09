@@ -251,10 +251,12 @@ def _build_section_summary_rows(
             if heading and heading not in seen_headings:
                 seen_headings.add(heading)
                 parts.append(f"{heading} (p.{ch['page_start']})")
-        if not parts:
+        has_headings = bool(parts)
+        if not has_headings:
             parts.append(str(d_chunks[0].get("content") or "").strip())
         summary = _truncate_text(" | ".join(parts), max_summary_chars)
-        rows.append([doc_idx, 0, min_page, max_page, "Sommaire indexé", "", summary])
+        heading_label = "Sommaire indexé" if has_headings else ""
+        rows.append([doc_idx, 0, min_page, max_page, heading_label, "", summary])
     return rows
 
 

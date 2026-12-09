@@ -564,3 +564,56 @@ def test_section_summaries_stay_scoped_to_source_document(tmp_path: Path) -> Non
     assert annex_data["chunks"][0]["page_end"] == 4
     assert "Matrice annexe pare-feu" in annex_data["chunks"][0]["content"]
     assert "Architecture principale" not in annex_data["chunks"][0]["content"]
+
+    # --section must still match original section headings retained in compact summaries
+    read_sec = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(script),
+            "read",
+            "guide-multi",
+            "--section",
+            "Architecture",
+            "--json",
+        ],
+        cwd=extracted,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    sec_data = json.loads(read_sec.stdout)
+    assert sec_data["count"] == 1
+    assert sec_data["chunks"][0]["doc_id"] == "guide-multi::main"
+    assert "Architecture principale" in sec_data["chunks"][0]["content"]
+
+
+def test_sqlite_storage_operational_error_falls_back_to_memory_db(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_pdf: Callable[[list[list[str]]], bytes],
+) -> None:
+    import sqlite3
+
+    sync_res = _build_fixture_index(tmp_path, make_pdf)
+    out_zip = tmp_path / "dist" / "anssi-guides-skill.zip"
+    build_gemini_skill_zip(skill_dir=SKILL_DIR, db_path=sync_res.db_path, output_zip=out_zip)
+
+    extracted = tmp_path / "extracted"
+    with zipfile.ZipFile(out_zip, "r") as zf:
+        zf.extractall(extracted)
+
+    cli_mod: Any = load_query_cli()
+
+    def disk_full(*_args: Any, **_kwargs: Any) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(cli_mod, "_populate_sqlite_from_json", disk_full)
+    assert (
+        cli_mod._ensure_bundled_sqlite_db(
+            extracted / "scripts" / "anssi-index.json",
+            cache_dir=tmp_path / "quota-dir",
+        )
+        is None
+    )

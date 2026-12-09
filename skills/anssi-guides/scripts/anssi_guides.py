@@ -9,6 +9,7 @@ agent harness can execute it directly with ``python3`` without a virtualenv.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip  # online-only
 import hashlib
 import html  # online-only
@@ -436,11 +437,13 @@ def _ensure_bundled_sqlite_db(json_path: Path, *, cache_dir: Path | None) -> Pat
         _verify_sqlite_file(tmp_db)
         tmp_db.replace(cached_db)
         return cached_db
-    except OSError:
-        tmp_db.unlink(missing_ok=True)
+    except (OSError, sqlite3.OperationalError):
+        with contextlib.suppress(OSError):
+            tmp_db.unlink(missing_ok=True)
         return None
     except Exception:
-        tmp_db.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            tmp_db.unlink(missing_ok=True)
         raise
 
 
@@ -1583,10 +1586,15 @@ def _cmd_read(args: argparse.Namespace) -> int:
         cursor = conn.execute(sql, params)
         try:
             for r in cursor:
-                if section_needle and section_needle not in _fold_accents(
-                    str(r["section_heading"])
-                ):
-                    continue
+                if section_needle:
+                    heading_str = str(r["section_heading"])
+                    in_heading = section_needle in _fold_accents(heading_str)
+                    in_summary = (
+                        heading_str == "Sommaire indexé"
+                        and section_needle in _fold_accents(str(r["content"]))
+                    )
+                    if not in_heading and not in_summary:
+                        continue
                 if doc_needle and not any(
                     doc_needle in _fold_accents(str(r[col]))
                     for col in ("doc_id", "doc_filename", "doc_libelle")
