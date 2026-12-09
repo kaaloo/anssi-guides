@@ -315,3 +315,252 @@ def test_sharded_compact_index_loads_and_queries_offline(
         assert [p["rec_id"] for p in res["passages"]] == ["R12"]
     finally:
         conn.close()
+
+
+def test_tempdir_discovery_failure_falls_back_to_memory_db(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_pdf: Callable[[list[list[str]]], bytes],
+) -> None:
+    import tempfile
+
+    sync_res = _build_fixture_index(tmp_path, make_pdf)
+    out_zip = tmp_path / "dist" / "anssi-guides-skill.zip"
+    build_gemini_skill_zip(skill_dir=SKILL_DIR, db_path=sync_res.db_path, output_zip=out_zip)
+
+    extracted = tmp_path / "extracted"
+    with zipfile.ZipFile(out_zip, "r") as zf:
+        zf.extractall(extracted)
+
+    cli_mod: Any = load_query_cli()
+
+    def no_tempdir() -> str:
+        raise FileNotFoundError("No usable temporary directory found")
+
+    monkeypatch.setattr(tempfile, "gettempdir", no_tempdir)
+    assert (
+        cli_mod._ensure_bundled_sqlite_db(
+            extracted / "scripts" / "anssi-index.json",
+            cache_dir=None,
+        )
+        is None
+    )
+
+
+def test_offline_status_prefers_bundled_snapshot_over_stale_cache(
+    tmp_path: Path,
+    make_pdf: Callable[[list[list[str]]], bytes],
+) -> None:
+    from anssi_guides.schema import init_database, rebuild_and_optimize
+
+    sync_res = _build_fixture_index(tmp_path, make_pdf)
+    out_zip = tmp_path / "dist" / "anssi-guides-skill.zip"
+    build_gemini_skill_zip(skill_dir=SKILL_DIR, db_path=sync_res.db_path, output_zip=out_zip)
+
+    extracted = tmp_path / "extracted"
+    with zipfile.ZipFile(out_zip, "r") as zf:
+        zf.extractall(extracted)
+
+    # Plant an older cached SQLite DB in cache_dir with distinct metadata
+    cache_dir = tmp_path / "cache"
+    old_db = cache_dir / "anssi-index.sqlite"
+    conn = init_database(old_db)
+    try:
+        conn.executemany(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            [
+                ("schema_version", "1"),
+                ("built_at", "2020-01-01T00:00:00Z"),
+                ("guide_count", "999"),
+            ],
+        )
+        rebuild_and_optimize(conn)
+    finally:
+        conn.close()
+
+    script = extracted / "scripts" / "anssi_guides.py"
+    env = {
+        "PATH": "",
+        "TMPDIR": str(tmp_path),
+        "HOME": str(tmp_path),
+        "ANSSI_GUIDES_CACHE_DIR": str(cache_dir),
+    }
+
+    # Without --db override, offline bundle status must report the bundled snapshot (not old_db)
+    proc = subprocess.run(
+        [sys.executable, "-I", str(script), "status", "--json"],
+        cwd=extracted,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    info = json.loads(proc.stdout)
+    assert info["offline_bundle"] is True
+    assert info["meta"]["guide_count"] == "2"
+    assert info["meta"]["built_at"] != "2020-01-01T00:00:00Z"
+
+    # With explicit --db override, status must honor the explicit DB
+    proc_db = subprocess.run(
+        [sys.executable, "-I", str(script), "status", "--db", str(old_db), "--json"],
+        cwd=extracted,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    info_db = json.loads(proc_db.stdout)
+    assert info_db["meta"]["guide_count"] == "999"
+    assert info_db["meta"]["built_at"] == "2020-01-01T00:00:00Z"
+
+
+def test_build_gemini_skill_zip_copies_supported_binary_files(
+    tmp_path: Path,
+    make_pdf: Callable[[list[list[str]]], bytes],
+) -> None:
+    import shutil
+
+    sync_res = _build_fixture_index(tmp_path, make_pdf)
+    skill_copy = tmp_path / "skill-with-png"
+    shutil.copytree(SKILL_DIR, skill_copy)
+
+    # Valid 1x1 PNG (non-UTF-8 binary bytes)
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    (skill_copy / "references" / "diagram.png").write_bytes(png_bytes)
+
+    out_zip = tmp_path / "dist" / "anssi-guides-skill.zip"
+    build_gemini_skill_zip(skill_dir=skill_copy, db_path=sync_res.db_path, output_zip=out_zip)
+
+    with zipfile.ZipFile(out_zip, "r") as zf:
+        assert zf.read("references/diagram.png") == png_bytes
+
+
+def test_section_summaries_stay_scoped_to_source_document(tmp_path: Path) -> None:
+    from anssi_guides.schema import init_database, rebuild_and_optimize
+
+    db_path = tmp_path / "multi-doc.sqlite"
+    conn = init_database(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO guides VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "guide-multi",
+                "Guide multi-documents",
+                "Guide avec annexe.",
+                "",
+                "FR",
+                "2026-06-01T00:00:00.000Z",
+                "Architecture",
+                '["Recommandations"]',
+                '["SECURISER"]',
+                0,
+                "https://messervices.cyber.gouv.fr/guides/guide-multi",
+                "",
+            ),
+        )
+        conn.executemany(
+            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                (
+                    "guide-multi::main",
+                    "guide-multi",
+                    "Guide principal",
+                    "https://messervices.cyber.gouv.fr/documents-guides/main.pdf",
+                    "main.pdf",
+                    ".pdf",
+                    "indexed",
+                    "ANSSI-PA-100",
+                    "v1.0",
+                    10,
+                    "h1",
+                    "",
+                    "",
+                    100,
+                    "pypdfium2",
+                    "",
+                    "",
+                ),
+                (
+                    "guide-multi::annex",
+                    "guide-multi",
+                    "Annexe technique",
+                    "https://messervices.cyber.gouv.fr/documents-guides/annex.pdf",
+                    "annex.pdf",
+                    ".pdf",
+                    "indexed",
+                    "ANSSI-PA-100-A",
+                    "v1.0",
+                    4,
+                    "h2",
+                    "",
+                    "",
+                    100,
+                    "pypdfium2",
+                    "",
+                    "",
+                ),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO chunks (doc_id, guide_id, chunk_index, page_start, page_end, "
+            "section_heading, rec_id, content) VALUES (?,?,?,?,?,?,?,?)",
+            [
+                (
+                    "guide-multi::main",
+                    "guide-multi",
+                    0,
+                    1,
+                    5,
+                    "Architecture principale",
+                    "",
+                    "Contenu principal.",
+                ),
+                (
+                    "guide-multi::annex",
+                    "guide-multi",
+                    0,
+                    2,
+                    4,
+                    "Matrice annexe pare-feu",
+                    "",
+                    "Contenu annexe.",
+                ),
+            ],
+        )
+        conn.executemany(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            [("schema_version", "1"), ("built_at", "2026-06-01T00:00:00Z"), ("guide_count", "1")],
+        )
+        rebuild_and_optimize(conn)
+    finally:
+        conn.close()
+
+    out_zip = tmp_path / "dist" / "anssi-guides-skill.zip"
+    build_gemini_skill_zip(skill_dir=SKILL_DIR, db_path=db_path, output_zip=out_zip)
+
+    extracted = tmp_path / "extracted"
+    with zipfile.ZipFile(out_zip, "r") as zf:
+        zf.extractall(extracted)
+
+    script = extracted / "scripts" / "anssi_guides.py"
+    env = {"PATH": "", "TMPDIR": str(tmp_path), "HOME": str(tmp_path)}
+
+    read_annex = subprocess.run(
+        [sys.executable, "-I", str(script), "read", "guide-multi", "--doc", "annex.pdf", "--json"],
+        cwd=extracted,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    annex_data = json.loads(read_annex.stdout)
+    assert annex_data["count"] == 1
+    assert annex_data["chunks"][0]["doc_id"] == "guide-multi::annex"
+    assert annex_data["chunks"][0]["page_start"] == 2
+    assert annex_data["chunks"][0]["page_end"] == 4
+    assert "Matrice annexe pare-feu" in annex_data["chunks"][0]["content"]
+    assert "Architecture principale" not in annex_data["chunks"][0]["content"]

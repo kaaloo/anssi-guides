@@ -87,7 +87,17 @@ jobs:
           TARGET_TAG: ${{ steps.target.outputs.tag }}
         run: |
           set -euo pipefail
-          gh release upload "$TARGET_TAG" \
-            build/skill/anssi-guides-skill.zip \
-            build/skill/anssi-guides-skill.zip.sha256 \
-            --clobber
+          assets=(
+            build/skill/anssi-guides-skill.zip
+            build/skill/anssi-guides-skill.zip.sha256
+          )
+          if [ "$TARGET_TAG" = "$INDEX_RELEASE_TAG" ]; then
+            {
+              grep -v '  anssi-guides-skill\.zip$' build/index/SHA256SUMS || true
+              cat build/skill/anssi-guides-skill.zip.sha256
+            } > build/skill/SHA256SUMS
+            grep -q '  anssi-index\.sqlite\.gz$' build/skill/SHA256SUMS
+            (cd build/skill && grep '  anssi-guides-skill\.zip$' SHA256SUMS | sha256sum -c -)
+            assets+=(build/skill/SHA256SUMS)
+          fi
+          gh release upload "$TARGET_TAG" "${assets[@]}" --clobber

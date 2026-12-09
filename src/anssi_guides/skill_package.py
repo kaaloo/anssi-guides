@@ -228,33 +228,33 @@ def _build_section_summary_rows(
     chunks: list[dict[str, Any]],
     doc_to_idx: dict[str, int],
     *,
-    guides_with_recs: set[str],
+    docs_with_recs: set[str],
     max_summary_chars: int,
 ) -> list[list[Any]]:
-    """Build one compact section-map chunk per guide lacking rec_id recommendations."""
-    by_guide: dict[str, list[dict[str, Any]]] = {}
+    """Build one compact section-map chunk per document lacking rec_id recommendations."""
+    by_doc: dict[str, list[dict[str, Any]]] = {}
     for ch in chunks:
-        gid = str(ch["guide_id"])
-        if gid not in guides_with_recs:
-            by_guide.setdefault(gid, []).append(ch)
+        doc_id = str(ch["doc_id"])
+        if doc_id not in docs_with_recs:
+            by_doc.setdefault(doc_id, []).append(ch)
 
     rows: list[list[Any]] = []
-    for gid in sorted(by_guide):
-        g_chunks = by_guide[gid]
-        first_doc_idx = doc_to_idx[str(g_chunks[0]["doc_id"])]
-        min_page = min(int(c["page_start"]) for c in g_chunks)
-        max_page = max(int(c["page_end"]) for c in g_chunks)
+    for doc_id in sorted(by_doc):
+        d_chunks = by_doc[doc_id]
+        doc_idx = doc_to_idx[doc_id]
+        min_page = min(int(c["page_start"]) for c in d_chunks)
+        max_page = max(int(c["page_end"]) for c in d_chunks)
         seen_headings: set[str] = set()
         parts: list[str] = []
-        for ch in g_chunks:
+        for ch in d_chunks:
             heading = str(ch.get("section_heading") or "").strip()
             if heading and heading not in seen_headings:
                 seen_headings.add(heading)
                 parts.append(f"{heading} (p.{ch['page_start']})")
         if not parts:
-            parts.append(str(g_chunks[0].get("content") or "").strip())
+            parts.append(str(d_chunks[0].get("content") or "").strip())
         summary = _truncate_text(" | ".join(parts), max_summary_chars)
-        rows.append([first_doc_idx, 0, min_page, max_page, "Sommaire indexé", "", summary])
+        rows.append([doc_idx, 0, min_page, max_page, "Sommaire indexé", "", summary])
     return rows
 
 
@@ -320,7 +320,7 @@ def export_compact_index_files(
     meta["source_chunk_count"] = str(len(chunks))
     doc_to_idx: dict[str, int] = {str(d["doc_id"]): i for i, d in enumerate(documents)}
     rec_chunks = [c for c in chunks if str(c.get("rec_id") or "").strip()]
-    guides_with_recs = {str(c["guide_id"]) for c in rec_chunks}
+    docs_with_recs = {str(c["doc_id"]) for c in rec_chunks}
 
     def render_rows(char_cap: int) -> list[list[Any]]:
         rows: list[list[Any]] = [
@@ -340,7 +340,7 @@ def export_compact_index_files(
             _build_section_summary_rows(
                 chunks,
                 doc_to_idx,
-                guides_with_recs=guides_with_recs,
+                docs_with_recs=docs_with_recs,
                 max_summary_chars=summary_cap,
             )
         )
@@ -605,15 +605,20 @@ def build_gemini_skill_zip(
         if file_path.suffix.lower() not in ALLOWED_EXTENSIONS:
             continue
 
-        raw_text = file_path.read_text(encoding="utf-8")
         if rel == "SKILL.md":
-            content = _adapt_skill_md_for_offline(raw_text).encode("utf-8")
+            content = _adapt_skill_md_for_offline(file_path.read_text(encoding="utf-8")).encode(
+                "utf-8"
+            )
         elif rel == "references/sources.md":
-            content = _adapt_sources_md_for_offline(raw_text).encode("utf-8")
+            content = _adapt_sources_md_for_offline(file_path.read_text(encoding="utf-8")).encode(
+                "utf-8"
+            )
         elif rel == "references/gouvernance-et-risques.md":
-            content = _adapt_gouvernance_md_for_offline(raw_text).encode("utf-8")
+            content = _adapt_gouvernance_md_for_offline(
+                file_path.read_text(encoding="utf-8")
+            ).encode("utf-8")
         elif rel == "scripts/anssi_guides.py":
-            content = strip_online_code(raw_text).encode("utf-8")
+            content = strip_online_code(file_path.read_text(encoding="utf-8")).encode("utf-8")
         else:
             content = file_path.read_bytes()
         entries[rel] = content

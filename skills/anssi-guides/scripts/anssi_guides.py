@@ -411,16 +411,15 @@ def _populate_sqlite_from_json(
 def _ensure_bundled_sqlite_db(json_path: Path, *, cache_dir: Path | None) -> Path | None:
     """Build or reuse a local SQLite FTS5 cache from a bundled anssi-index.json."""
     payload, json_sha256 = _load_bundled_json_bundle(json_path)
-    target_dir = cache_dir if cache_dir is not None else Path(tempfile.gettempdir())
-    cached_db = target_dir / f"anssi-guides-{json_sha256[:12]}.sqlite"
-    if cached_db.is_file():
-        try:
-            if _verify_sqlite_file(cached_db).get("bundled_json_sha256") == json_sha256:
-                return cached_db
-        except CliError:
-            pass
-
     try:
+        target_dir = cache_dir if cache_dir is not None else Path(tempfile.gettempdir())
+        cached_db = target_dir / f"anssi-guides-{json_sha256[:12]}.sqlite"
+        if cached_db.is_file():
+            try:
+                if _verify_sqlite_file(cached_db).get("bundled_json_sha256") == json_sha256:
+                    return cached_db
+            except CliError:
+                pass
         target_dir.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(prefix=".anssi-bundled-", suffix=".sqlite", dir=target_dir)
         os.close(fd)
@@ -1668,8 +1667,13 @@ def _cmd_status(args: argparse.Namespace) -> int:
     bundled_json = _locate_bundled_json_index()
 
     exists = db_path.is_file()
+    prefer_bundled = override_db is None and OFFLINE_BUNDLE and bundled_json is not None
     meta: dict[str, str] = {}
-    if exists:
+    if prefer_bundled and bundled_json is not None:
+        raw_payload = json.loads(bundled_json.read_text(encoding="utf-8"))
+        if isinstance(raw_payload, dict):
+            meta = {str(k): str(v) for k, v in (raw_payload.get("meta") or {}).items()}
+    elif exists:
         meta = _verify_sqlite_file(db_path)
     elif bundled_json is not None:
         raw_payload = json.loads(bundled_json.read_text(encoding="utf-8"))
@@ -1705,7 +1709,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
         print(f"Repository : {info['index_repo']} (tag: {info['release_tag']})")
     if bundled_json is not None:
         print(f"Bundled    : {bundled_json}")
-    print(f"Cache DB   : {db_path} ({'present' if exists else 'missing'})")
+    if not prefer_bundled:
+        print(f"Cache DB   : {db_path} ({'present' if exists else 'missing'})")
     if meta:
         print(
             f"Index      : schema v{meta.get('schema_version', '?')}, "
