@@ -25,12 +25,14 @@ python3 skills/anssi-guides/scripts/anssi_guides.py status
 
 To install the portable Agent Skill into your AI coding harness, copy `skills/anssi-guides/` into your harness's skills directory (for example `~/.claude/skills/anssi-guides`, `~/.config/opencode/skills/anssi-guides`, or your workspace `.agents/skills/anssi-guides`).
 
+For **Gemini on the web**, download `anssi-guides-skill.zip` from the [latest GitHub Release](https://github.com/kaaloo/anssi-guides/releases/latest) (or the weekly rolling [`index-latest`](https://github.com/kaaloo/anssi-guides/releases/tag/index-latest) release) and upload it directly in Gemini's skill importer. That dedicated archive places `SKILL.md` at the root, keeps only supported file types, and bundles a strictly offline `anssi-index.json` + network-free `anssi_guides.py` so all 133-guide search/show/read commands work without internet access.
+
 ## Repository Structure
 
-- `.github/` — Dependabot configuration and GitHub Actions workflows (`quality`, `gitleaks`, `osv-scanner`, `release-please`, `dependabot-auto-merge`, `sync-index`).
+- `.github/` — Dependabot configuration and GitHub Actions workflows (`quality`, `gitleaks`, `osv-scanner`, `release-please`, `release-skill-zip`, `dependabot-auto-merge`, `sync-index`).
 - `private/` — Gitignored local directory (created on demand) for sensitive local outputs such as audit evidence or local scratch credentials; never committed.
 - `skills/` — Portable Agent Skill bundle (`skills/anssi-guides/`), including `SKILL.md`, progressive-disclosure `references/` playbooks, the canonical stdlib-only CLI (`scripts/anssi_guides.py`), and canonical guide ID lists (`included-english-guide-ids.json`, `tracked-guide-ids.json`).
-- `src/` — Python package (`anssi_guides`) bundling the CLI entrypoint and the incremental sync and SQLite FTS5 index builder (`python -m anssi_guides.sync`).
+- `src/` — Python package (`anssi_guides`) bundling the CLI entrypoint, the Gemini offline skill packager (`python -m anssi_guides.skill_package`), and the incremental sync and SQLite FTS5 index builder (`python -m anssi_guides.sync`).
 - `tests/` — Offline deterministic pytest test suite.
 
 ## Prerequisites
@@ -62,9 +64,9 @@ uv run pre-commit run gitleaks
 - **Quality (`.github/workflows/quality.yml`):** Locked `uv sync`, Ruff lint and format checks, Astral `ty` typecheck, pytest, isolated stdlib verification (`python3 -I`), and wheel build smoke test on PRs and pushes to `main`.
 - **Gitleaks (`.github/workflows/gitleaks.yml`):** Full-history secret scan using the open-source Gitleaks CLI verified by SHA-256.
 - **OSV-Scanner (`.github/workflows/osv-scanner.yml`):** Weekly/default-branch vulnerability inventory reported to GitHub Code Scanning plus a blocking PR differential scan (`fail-on-vuln: true`).
-- **Index Sync (`.github/workflows/sync-index.yml`):** Weekly and manual incremental sync publishing `anssi-index.sqlite.gz`, `manifest.json`, and `SHA256SUMS` to rolling tag `index-latest` (`--latest=false`) and maintaining a single rolling `tracked-guide-update` issue when a ★ guide changes.
+- **Index Sync (`.github/workflows/sync-index.yml`):** Weekly and manual incremental sync publishing `anssi-index.sqlite.gz`, `manifest.json`, `SHA256SUMS`, and the refreshed offline `anssi-guides-skill.zip` (+ `.sha256`) to rolling tag `index-latest` (`--latest=false`), while maintaining a single rolling `tracked-guide-update` issue when a ★ guide changes.
 - **Dependency cooldown:** Enforced in both `uv` (`exclude-newer = "1 week"` in `pyproject.toml`, recorded as `exclude-newer-span = "P1W"` in `uv.lock`) and `.github/dependabot.yml` (`default-days: 7`, weekly grouped minor/patch updates). `.github/workflows/dependabot-auto-merge.yml` enables auto-merge (via the scoped GitHub App token so post-merge `main` checks run) for verified Dependabot `minor`/`patch` PRs outside `github-actions`; workflow (`github-actions`), major, and manual PRs remain manual.
-- **Code releases (`.github/workflows/release-please.yml`):** Automated semantic releases via `release-please` (`0.1.0` baseline, `default` versioning with `bump-minor-pre-major: true`, `always-update: true`), signed via a scoped GitHub App token. Rolling SQLite index artifacts use the separate `index-latest` tag so code releases and data releases never collide.
+- **Code releases (`.github/workflows/release-please.yml` & `.github/workflows/release-skill-zip.yml`):** Automated semantic releases via `release-please` (`0.1.0` baseline, `default` versioning with `bump-minor-pre-major: true`, `always-update: true`), signed via a scoped GitHub App token. Whenever a versioned release is published (or triggered manually via `workflow_dispatch`), `release-skill-zip.yml` builds, validates, and attaches `anssi-guides-skill.zip` (+ `.sha256`) using the verified `index-latest` snapshot. Rolling SQLite index artifacts use the separate `index-latest` tag so code releases and data releases never collide.
 
 ## Environment Variables & Secrets
 
