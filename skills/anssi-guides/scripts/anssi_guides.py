@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse  # online-only
 
-__version__ = "0.2.0"  # x-release-please-version
+__version__ = "0.3.0"  # x-release-please-version
 
 # Single centralized default for the GitHub repository hosting the rolling index release.
 DEFAULT_INDEX_REPO = "kaaloo/anssi-guides"

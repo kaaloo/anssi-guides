@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0](https://github.com/kaaloo/anssi-guides/compare/anssi-guides-v0.2.0...anssi-guides-v0.3.0) (2026-12-09)
+
+
+### Features
+
+* **release:** package and publish offline Gemini web skill zip ([d8ea7f1](https://github.com/kaaloo/anssi-guides/commit/d8ea7f1383d86072ac8fd62164648de2b6621a2c))
+* **release:** package and publish offline Gemini web skill zip ([abb8c31](https://github.com/kaaloo/anssi-guides/commit/abb8c3142293955ad4f2a26192deee5a7eb3206c))
+
+
+### Bug Fixes
+
+* **cli:** handle SQLite cache write errors and preserve --section lookup on compact summaries ([623208a](https://github.com/kaaloo/anssi-guides/commit/623208a6222918e5c3bb727ec53d13cbdb6df2be))
+* **skill-package:** address Codex review findings on offline fallback, status, binary files, doc summaries, and SHA256SUMS ([4f308b3](https://github.com/kaaloo/anssi-guides/commit/4f308b314ccf5e1f7274230f59fb22dc0647f03c))
+* **skill-package:** fit Gemini skill zip within 1.45 MB / 19-file web limit ([8a581c4](https://github.com/kaaloo/anssi-guides/commit/8a581c44f39ba00fc4ebbc213b50ef16d1159938))
+
 ## [0.2.0](https://github.com/kaaloo/anssi-guides/compare/anssi-guides-v0.1.0...anssi-guides-v0.2.0) (2026-12-07)
 
 
